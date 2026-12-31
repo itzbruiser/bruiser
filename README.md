@@ -52,7 +52,20 @@ Bruiser AI is a full-stack virtual co-host for livestreamers. It connects to liv
 - **Node.js 22+** (required for the built-in `node:sqlite` module — no native C++ build tools needed)
 - A **Google Gemini API Key** (`GEMINI_API_KEY`)
 
-### 2. Installation
+### 2. Automated First-Run Setup (Recommended)
+
+Run the setup script for your OS to install/verify Node.js 22+, download all npm dependencies, create `.env`, verify SQLite, and run an initial build check:
+
+- **macOS / Linux:**
+  ```bash
+  ./scripts/setup.sh
+  ```
+- **Windows (PowerShell):**
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File .\scripts\setup.ps1
+  ```
+
+### 3. Manual Installation
 
 ```bash
 git clone <your-repository-url>
