@@ -1,0 +1,51 @@
+name: Bug Report
+description: Report an issue with Bruiser AI, platform adapters, Gemini replies, TTS, or OBS overlays.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Thanks for taking the time to report a bug! Please share as much context as possible (without pasting any API keys or OAuth secrets).
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: A clear description of the bug and what you expected to happen.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Connect Twitch IRC in read-only mode
+        2. Send `!trivia` in chat
+        3. Observe error...
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: Affected Area
+      options:
+        - Twitch Adapter / IRC
+        - YouTube Live Adapter
+        - TikTok OAuth / Linking
+        - Gemini AI / Personality
+        - Gemini TTS / Audio
+        - OBS / Streamlabs Overlays
+        - Dashboard UI
+        - SQLite / Server API
+    validations:
+      required: true
+  - type: input
+    id: node-version
+    attributes:
+      label: Node.js Version
+      placeholder: "e.g. v22.24.0"
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Logs
+      description: Paste any server or browser console errors (redact tokens/secrets).
+      render: shell

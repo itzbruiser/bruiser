@@ -1,0 +1,31 @@
+name: Feature Request
+description: Suggest a new platform integration, AI co-host capability, chat game, or overlay widget.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Feature Description
+      description: What would you like Bruiser AI to do?
+    validations:
+      required: true
+  - type: textarea
+    id: use-case
+    attributes:
+      label: Streamer Use Case
+      description: How does this improve your stream or viewer engagement?
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Platform Integration (Kick, TikTok Live, Discord, etc.)
+        - AI Personality & Memory
+        - Voice / TTS & Avatar
+        - Viewer Loyalty & Chat Games
+        - Moderation & Safety
+        - OBS / Streamlabs Overlays
+        - Packaging / Self-Hosting
