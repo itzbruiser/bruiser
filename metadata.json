@@ -1,0 +1,6 @@
+{
+  "name": "Bruiser AI",
+  "description": "AI-powered streaming chatbot, virtual co-host, and OBS browser-source overlay studio.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
