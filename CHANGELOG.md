@@ -6,7 +6,7 @@ All notable changes to **Bruiser AI** are documented in this file.
 
 _No unreleased changes yet._
 
-## [0.0.50] - 2026-12-31
+## [0.5.0] - 2026-12-31
 
 ### Added
 - **Multi-Provider AI & Keyless Local Fallback**

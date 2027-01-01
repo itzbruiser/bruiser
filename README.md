@@ -1,6 +1,6 @@
 # Bruiser AI
 
-**Version `0.0.50`** · **AI-Powered Streaming Chatbot, Virtual Co-Host & OBS Browser-Source Overlay Studio**
+**Version `0.5.0`** · **AI-Powered Streaming Chatbot, Virtual Co-Host & OBS Browser-Source Overlay Studio**
 
 Bruiser AI is a full-stack virtual co-host for livestreamers. It connects to live chat, responds naturally using Google's Gemini Interactions API, speaks aloud with Gemini Text-to-Speech, animates an expressive studio avatar, tracks returning viewers with loyalty points and memory notes, runs live trivia and custom rewards, and outputs transparent WebSocket-synced browser overlays for OBS Studio and Streamlabs Desktop.
 
