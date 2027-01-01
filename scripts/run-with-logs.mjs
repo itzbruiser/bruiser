@@ -101,6 +101,7 @@ function startServerChild() {
   const args = fs.existsSync(tsxCli) ? [tsxCli, 'server.ts'] : ['server.ts'];
   const env = {
     ...process.env,
+    BRUISER_MANAGED_BY_SUPERVISOR: '1',
     NODE_ENV: useProd ? 'production' : process.env['NODE_ENV'] || 'development',
   };
 
@@ -125,6 +126,13 @@ function startServerChild() {
     child = null;
 
     if (shuttingDown) return;
+
+    if (code === 42) {
+      rapidRestarts = 0;
+      logSystem('Restarting Bruiser AI to finish applying update...');
+      setTimeout(startServerChild, 1500);
+      return;
+    }
 
     if (uptimeMs < 5000) {
       rapidRestarts += 1;

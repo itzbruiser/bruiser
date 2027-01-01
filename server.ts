@@ -22,6 +22,7 @@ import {
   type OAuthProviderId,
 } from './server/oauth.ts';
 import { orchestrator } from './server/orchestrator.ts';
+import { applyLatestUpdate, checkForUpdates } from './server/updater.ts';
 import { TwitchIrcAdapter } from './server/platforms/twitchIrc.ts';
 import { YouTubeLiveAdapter } from './server/platforms/youtubeLive.ts';
 import type {
@@ -1052,6 +1053,47 @@ app.get('/api/export/bundle', (_req, res) => {
 
   res.setHeader('Content-Disposition', 'attachment; filename="bruiser-ai-config.json"');
   res.json(bundle);
+});
+
+app.get('/api/update/check', async (_req, res) => {
+  try {
+    const status = await checkForUpdates();
+    res.json(status);
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to check for updates.',
+    });
+  }
+});
+
+app.post('/api/update/apply', async (req, res) => {
+  const origin = req.headers.origin;
+  const host = req.headers.host;
+  if (origin) {
+    let originHost = '';
+    try {
+      originHost = new URL(origin).host;
+    } catch {
+      res.status(403).json({ error: 'Invalid request origin.' });
+      return;
+    }
+    if (!isAllowedRequestOrigin(origin) && originHost !== host) {
+      res.status(403).json({ error: 'Cross-origin update requests are blocked.' });
+      return;
+    }
+  } else if (req.headers['x-requested-with'] !== 'bruiser-updater') {
+    res.status(403).json({ error: 'Missing required update verification header.' });
+    return;
+  }
+
+  try {
+    const result = await applyLatestUpdate();
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : 'Failed to apply update.',
+    });
+  }
 });
 
 // ---------------------------------------------------------------------------

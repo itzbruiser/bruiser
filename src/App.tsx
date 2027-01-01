@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Power, AlertCircle } from 'lucide-react';
+import { AppUpdateCard } from './components/AppUpdateCard.tsx';
 import { AvatarStage } from './components/AvatarStage.tsx';
 import { LiveStudioTab } from './components/LiveStudioTab.tsx';
 import { ModerationCommandsTab } from './components/ModerationCommandsTab.tsx';
@@ -597,6 +598,8 @@ function StreamerDashboard() {
                 onUpdateSettings={handleUpdateSettings}
               />
             </div>
+
+            <AppUpdateCard />
           </aside>
 
           {/* Main Workspace Area */}

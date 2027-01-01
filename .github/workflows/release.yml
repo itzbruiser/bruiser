@@ -1,0 +1,99 @@
+name: Build & Publish Release (Manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to publish (leave blank to use v<package.json version>)'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Resolve release tag
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            const raw = (process.env.INPUT_TAG || "").trim() || ("v" + pkg.version);
+            const tag = raw.startsWith("v") ? raw : "v" + raw;
+            if (!/^v\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(tag)) {
+              console.error("Invalid release tag:", tag);
+              process.exit(1);
+            }
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `tag=${tag}\n`);
+            console.log("Publishing release tag:", tag);
+          '
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Type-check
+        run: npm run lint
+
+      - name: Build production bundle
+        run: npm run build
+
+      - name: Package prebuilt release archive
+        run: |
+          rm -rf release-stage bruiser-ai-prebuilt.zip
+          mkdir -p release-stage
+          cp -r dist server src scripts docs release-stage/
+          cp server.ts package.json tsconfig.json vite.config.ts index.html metadata.json .env.example release-stage/
+          cp Start-Bruiser-AI.bat Stop-Bruiser-AI.bat release-stage/
+          cp README.md CHANGELOG.md PATCH_NOTES.md SECURITY.md CONTRIBUTING.md LICENSE release-stage/
+          rm -rf release-stage/data release-stage/logs release-stage/.env release-stage/.env.local
+          cd release-stage
+          zip -r ../bruiser-ai-prebuilt.zip .
+
+      - name: Extract release notes from PATCH_NOTES.md
+        id: notes
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const md = fs.readFileSync("PATCH_NOTES.md", "utf8").replace(/\r\n/g, "\n");
+            const sections = md.split(/^##\s+/m);
+            const tag = (process.env.TAG || "").replace(/^v/i, "");
+            let body = "";
+            for (let i = 1; i < sections.length; i++) {
+              const s = sections[i].trim();
+              if (tag && (s.startsWith(tag) || s.startsWith("v" + tag))) {
+                const nl = s.indexOf("\n");
+                body = nl === -1 ? s : s.slice(nl + 1).trim();
+                break;
+              }
+            }
+            if (!body && sections.length > 1) {
+              const s = sections[1].trim();
+              const nl = s.indexOf("\n");
+              body = nl === -1 ? s : s.slice(nl + 1).trim();
+            }
+            fs.writeFileSync("release-notes.md", body || "See PATCH_NOTES.md for details.\n");
+          '
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Bruiser AI ${{ steps.meta.outputs.tag }}
+          files: bruiser-ai-prebuilt.zip
+          body_path: release-notes.md
+          generate_release_notes: true

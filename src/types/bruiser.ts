@@ -250,3 +250,36 @@ export type ServerWsEvent =
   | { type: 'usage:updated'; usage: UsageSummary }
   | { type: 'trivia:updated'; trivia: ActiveTrivia | null }
   | { type: 'ai:error'; message: string };
+
+export interface UpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string | null;
+  releaseTag: string | null;
+  releaseName: string | null;
+  releaseUrl: string;
+  repoUrl: string;
+  releasesUrl: string;
+  patchNotesUrl: string;
+  publishedAt: string | null;
+  patchNotes: string;
+  patchNotesSource: 'github' | 'local';
+  updateAvailable: boolean;
+  hasPrebuiltAsset: boolean;
+  assetName: string | null;
+  assetSizeBytes: number | null;
+  canApplyLocally: boolean;
+  restartManaged: boolean;
+  statusNote: string | null;
+  checkedAt: string;
+}
+
+export interface UpdateApplyResult {
+  ok: boolean;
+  version: string;
+  previousVersion: string;
+  filesUpdated: number;
+  dependenciesInstalled: boolean;
+  restarting: boolean;
+  message: string;
+}
+

@@ -1,6 +1,6 @@
 # Bruiser AI
 
-**Version `0.5.0`** · **AI-Powered Streaming Chatbot, Virtual Co-Host & OBS Browser-Source Overlay Studio**
+**Version `0.5.0`** · **AI-Powered Streaming Chatbot, Virtual Co-Host & OBS Browser-Source Overlay Studio** · [GitHub](https://github.com/itzbruiser/bruiser) · [Patch Notes](PATCH_NOTES.md)
 
 Bruiser AI is a full-stack virtual co-host for livestreamers. It connects to live chat, responds naturally using Google's Gemini Interactions API, speaks aloud with Gemini Text-to-Speech, animates an expressive studio avatar, tracks returning viewers with loyalty points and memory notes, runs live trivia and custom rewards, and outputs transparent WebSocket-synced browser overlays for OBS Studio and Streamlabs Desktop.
 
@@ -121,6 +121,10 @@ npm start
 ```bash
 npm run lint
 ```
+
+### 7. In-App Updates (No Local Recompile)
+
+Bruiser AI includes an **Updates & Releases** card in the dashboard rail that checks [`https://github.com/itzbruiser/bruiser/releases`](https://github.com/itzbruiser/bruiser/releases), shows the latest patch notes, and lets you click **Upgrade** to download and apply pre-built release bundles automatically (built on demand via the manual **Build & Publish Release (Manual)** workflow in `.github/workflows/release.yml`). Your `.env`, `data/`, and `logs/` folders are always preserved.
 
 ---
 
@@ -264,7 +268,9 @@ See [`docs/OBS_OVERLAYS.md`](docs/OBS_OVERLAYS.md) for recommended OBS audio/CSS
 - [OBS & Streamlabs Overlay Guide](docs/OBS_OVERLAYS.md)
 - [Contributing Guide](CONTRIBUTING.md)
 - [Security Policy](SECURITY.md)
+- [Patch Notes](PATCH_NOTES.md)
 - [Changelog](CHANGELOG.md)
+- [GitHub Repository](https://github.com/itzbruiser/bruiser)
 
 ---
 

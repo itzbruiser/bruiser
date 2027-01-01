@@ -133,6 +133,16 @@ Saves a creator `@handle` in settings.
 
 ---
 
+## Updates & Releases
+
+### `GET /api/update/check`
+Checks the latest GitHub Release on `https://github.com/itzbruiser/bruiser`, compares it against `package.json`'s version, checks whether a pre-built `.zip` asset is attached, and returns patch notes (falling back to local `PATCH_NOTES.md` if no GitHub Release exists yet or GitHub is unreachable).
+
+### `POST /api/update/apply`
+Downloads the latest pre-built release bundle (`bruiser-ai-prebuilt.zip`) from the pinned GitHub repository (`itzbruiser/bruiser`), validates all paths and size limits, safely replaces app files and `dist/` while preserving `.env*`, `data/`, `logs/`, `node_modules/`, and `.git/`, runs `npm install` only if dependencies changed, and triggers a clean restart (automatic when running under `Start-Bruiser-AI.bat`). Disabled on managed cloud containers (`K_SERVICE`). Requires same-origin verification or `X-Requested-With: bruiser-updater`.
+
+---
+
 ## WebSocket Endpoint
 
 - **URL:** `ws://<host>/ws` (or `wss://<host>/ws` over HTTPS)
