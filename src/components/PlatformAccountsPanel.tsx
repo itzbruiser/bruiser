@@ -661,8 +661,8 @@ function CallbackBox({
             {portalName}
           </a>
           , add the URI above, and save{' '}
-          <span className="font-mono-tabular text-white">{secretHint}</span> in AI Studio{' '}
-          <strong className="text-white">Settings → Secrets</strong>.
+          <span className="font-mono-tabular text-white">{secretHint}</span> in your{' '}
+          <strong className="text-white">.env</strong> file (or host environment secrets).
         </p>
       )}
     </div>

@@ -5,9 +5,9 @@ Bruiser AI runs as a single Node.js (`>= 22.0.0`) full-stack server (`server.ts`
 2. **Real-Time WebSocket Hub** (`/ws`) synchronizing the dashboard and OBS browser overlays
 3. **Platform Ingestion Adapters** (`server/platforms/*`)
 4. **Co-Host Orchestrator** (`server/orchestrator.ts`)
-5. **Gemini AI & TTS Client** (`server/ai.ts`)
+5. **Multi-Provider AI & TTS Client** (`server/ai.ts` — Gemini/Gemma, Ollama, OpenAI)
 6. **SQLite Persistence** (`server/db.ts`, stored at `data/bruiser.db`)
-7. **React + Vite Dashboard & Overlays** (`src/`)
+7. **React + Vite Dashboard & Queued OBS Overlays** (`src/`)
 
 ---
 
@@ -28,26 +28,32 @@ Bruiser AI runs as a single Node.js (`>= 22.0.0`) full-stack server (`server.ts`
                      └── 5. Direct mention (@Bruiser) or spontaneousChance roll
                                   │
                                   ▼
-                   Moderation, Anti-Flood & Cooldown Gate
+                   Moderation, Safety, Anti-Flood & Cooldown Gate
                      ├── Emergency mute / aiEnabled check
                      ├── Blocked words & restricted topics check
+                     ├── Prompt/code/mod-command injection check (`isMaliciousOrInjectionPrompt`)
                      ├── Sliding-window flood + 20s duplicate suppression
-                     └── Per-user & global reply cooldowns
+                     ├── Per-user & global reply cooldowns
+                     └── `aiTurnInFlight` single-flight concurrency lock + `pruneMaps()`
                                   │
                                   ▼
-                   server/ai.ts -> Gemini Interactions API
-                     ├── System instruction (persona, length, safety, [SKIP])
-                     ├── Last 14 transcript turns + viewer memory notes
+                   server/ai.ts -> Multi-Provider AI (25s timeout)
+                     ├── Provider router: `gemini` (`gemma-4-26b-a4b-it` default), `ollama`, or `openai`
+                     ├── Gemini-only guard for `thinking_level` & JSON `response_format.schema`
+                     ├── System instruction (persona, length, strict chat-only scope, [SKIP])
+                     ├── `neutralizeUntrustedText()` inside `<chat_history>`, `<viewer_memory>`, `<viewer_message>`
                      ├── Emotion tag parser ([SPEAKING|HYPED|SARCASTIC|ALERT])
                      └── Similarity check (skip if >= 0.78 overlap on non-direct)
                                   │
                                   ▼
                    deliverBotMessage()
-                     ├── Sanitize outgoing text (strip leading `/` and `.`, max 460 chars)
-                     ├── Save to `chat_logs` + emit `chat:message` + `avatar:state`
-                     ├── Invoke `replyFn` -> Twitch PRIVMSG / YouTube liveChat/messages
-                     └── Optional `generateSpeechAudio` (gemini-3.8-flash-lite-tts)
-                         └── Emit `tts:audio` (base64 WAV) -> Dashboard & OBS Overlay
+                     ├── `sanitizeOutgoing()` (strip code fences, hidden/control chars, leading `/` & `.`,
+                     │   AI-generated URLs, markup, and secret/env patterns)
+                     ├── Save to `chat_logs` + emit `chat:message` + `avatar:state` (dynamic idle timer <= 18s)
+                     ├── Invoke `replyFn` -> Twitch PRIVMSG (re-stripped) / YouTube liveChat/messages
+                     └── Optional `generateSpeechAudio` (gemini-3.8-flash-lite-tts, 20s timeout)
+                         ├── Success -> emit `tts:audio` (base64 WAV) -> Dashboard & OBS Overlay
+                         └── Unavailable/keyless -> emit `tts:speak` -> browser `speechSynthesis` fallback
 ```
 
 ---
@@ -78,6 +84,7 @@ Upon connection to `/ws`, the server sends a `state:sync` payload, then streams 
 | `chat:message` | Viewer or bot message logged | `entry: ChatLogEntry` |
 | `avatar:state` | Thinking, speaking, or returning to idle | `expression`, optional `speakingText` |
 | `tts:audio` | Gemini TTS WAV clip generated | `audioBase64`, `mimeType`, `text`, `expression` |
+| `tts:speak` | Browser `speechSynthesis` fallback triggered | `text`, `expression` |
 | `overlay:event` | Trivia win, reward redemption, challenge, or test alert | `notification: OverlayNotification` |
 | `settings:updated` | Settings changed via UI or `!bruiser` command | `settings: BruiserSettings` |
 | `twitch:status` | Twitch IRC/OAuth state changed | `twitch: TwitchStatus` |

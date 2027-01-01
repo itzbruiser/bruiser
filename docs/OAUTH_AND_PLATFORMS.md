@@ -9,7 +9,7 @@ Bruiser AI supports **instant no-key linking** for quick testing as well as **fu
 ### Option A — Instant Read-Only Chat (No Developer App Required)
 1. Open the **Account Panel** in the dashboard and select **Twitch**.
 2. Enter any Twitch channel name and click **Listen to Chat**.
-3. Bruiser connects anonymously via Twitch `justinfan` IRC (`wss://irc-ws.chat.twitch.tv:443`) to read live messages, award points, run AI responses in the dashboard, and trigger TTS/OBS overlays.
+3. Bruiser connects anonymously via Twitch `justinfan` IRC (`wss://irc-ws.chat.twitch.tv:443`) to read live messages, award points, run AI responses in the dashboard, and trigger TTS/OBS overlays. Outgoing authenticated `PRIVMSG` replies strip control/invisible characters and leading `[/.]+` prefixes at the transport layer.
 
 ### Option B — Full Two-Way Twitch Chat (OAuth 2.0)
 1. Open the [Twitch Developer Console](https://dev.twitch.tv/console/apps) and click **Register Your Application**.
@@ -18,7 +18,7 @@ Bruiser AI supports **instant no-key linking** for quick testing as well as **fu
    - Hosted deployment (`APP_URL`): `<YOUR_APP_URL>/auth/callback`
 3. Set Category to **Chat Bot** (or Application Integration) and Client Type to **Confidential**.
 4. Copy your **Client ID** and generate a **Client Secret**.
-5. Set environment variables (or AI Studio **Settings > Secrets**):
+5. Set environment variables in your `.env` file (or host environment secrets):
    - `TWITCH_CLIENT_ID`
    - `TWITCH_CLIENT_SECRET`
 6. Requested scopes: `chat:read chat:edit user:read:email`.
@@ -28,7 +28,7 @@ Bruiser AI supports **instant no-key linking** for quick testing as well as **fu
 ## 2. YouTube Live Setup
 
 ### Option A — Instant Stream Link (No Developer App Required)
-Paste a YouTube stream URL or video ID in the **YouTube** tab and click **Link Stream**. Bruiser fetches the stream title and creator via YouTube `oembed`.
+Paste a YouTube stream URL or video ID in the **YouTube** tab and click **Link Stream**. Bruiser validates the URL against official YouTube hosts (`youtube.com`, `www.youtube.com`, `m.youtube.com`, `youtu.be`) over `http:`/`https:` and fetches the stream title and creator via YouTube `oembed` with a 5-second timeout.
 
 ### Option B — Full Two-Way YouTube Live Chat (Google OAuth 2.0)
 1. Open [Google Cloud Console > APIs & Services](https://console.cloud.google.com/apis/library) and enable **YouTube Data API v3**.

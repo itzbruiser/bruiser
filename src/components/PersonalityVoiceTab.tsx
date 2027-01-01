@@ -1,10 +1,10 @@
-import { useState } from 'react';
-import { Check, Volume2 } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Check, RefreshCw, Volume2 } from 'lucide-react';
 import {
   AVATAR_OPTIONS,
+  type AiProviderId,
   type AvatarExpression,
   type BruiserSettings,
-  type GeminiModelId,
   type PersonalityPreset,
   type ResponseLength,
   type TtsVoiceName,
@@ -48,6 +48,38 @@ export function PersonalityVoiceTab({
   );
   const [customPromptDraft, setCustomPromptDraft] = useState(settings.customPersonalityPrompt);
   const [savedPrompt, setSavedPrompt] = useState(false);
+  const [providerStatus, setProviderStatus] = useState<{
+    geminiConfigured: boolean;
+    openaiConfigured: boolean;
+    ollamaAvailable: boolean;
+    ollamaModels: string[];
+    ollamaBaseUrl: string;
+  } | null>(null);
+  const [checkingProviders, setCheckingProviders] = useState(false);
+
+  const loadProviderStatus = async () => {
+    setCheckingProviders(true);
+    try {
+      const res = await fetch('/api/providers/status');
+      if (res.ok) {
+        setProviderStatus(
+          (await res.json()) as {
+            geminiConfigured: boolean;
+            openaiConfigured: boolean;
+            ollamaAvailable: boolean;
+            ollamaModels: string[];
+            ollamaBaseUrl: string;
+          },
+        );
+      }
+    } finally {
+      setCheckingProviders(false);
+    }
+  };
+
+  useEffect(() => {
+    void loadProviderStatus();
+  }, []);
 
   const handleSaveCustomPrompt = async () => {
     await onUpdateSettings({ customPersonalityPrompt: customPromptDraft });
@@ -64,6 +96,8 @@ export function PersonalityVoiceTab({
     }
   };
 
+  const activeProvider: AiProviderId = settings.aiProvider || 'gemini';
+
   return (
     <div className="space-y-6">
       {/* Personality Engine */}
@@ -72,25 +106,142 @@ export function PersonalityVoiceTab({
           <div>
             <h2 className="text-base font-semibold text-white">AI Personality System</h2>
             <p className="text-xs text-slate-400 mt-0.5">
-              Choose a co-host archetype or craft a custom voice for {settings.botName}.
+              Choose an AI provider, model, and co-host persona for {settings.botName}.
             </p>
           </div>
-          <div className="flex items-center gap-3">
-            <label className="text-xs text-slate-400" htmlFor="gemini-model-select">
-              Gemini Model
-            </label>
-            <select
-              id="gemini-model-select"
-              value={settings.model}
-              onChange={(e) => void onUpdateSettings({ model: e.target.value as GeminiModelId })}
-              className="bg-[#151722] border border-white/10 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-violet-500"
-            >
-              <option value="gemini-4-hydrogen">gemini-4-hydrogen (Balanced Co-Host)</option>
-              <option value="gemini-helium">gemini-helium (Ultra-Fast Chat)</option>
-              <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (High Volume)</option>
-            </select>
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex items-center gap-2">
+              <label className="text-xs text-slate-400" htmlFor="ai-provider-select">
+                AI Provider
+              </label>
+              <select
+                id="ai-provider-select"
+                value={activeProvider}
+                onChange={(e) =>
+                  void onUpdateSettings({ aiProvider: e.target.value as AiProviderId })
+                }
+                className="bg-[#151722] border border-white/10 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-violet-500"
+              >
+                <option value="gemini">Google Gemini (Cloud)</option>
+                <option value="ollama">Ollama (Free Local - No Key)</option>
+                <option value="openai">OpenAI (Cloud)</option>
+              </select>
+            </div>
+
+            {activeProvider === 'gemini' && (
+              <div className="flex items-center gap-2">
+                <label className="text-xs text-slate-400" htmlFor="gemini-model-select">
+                  Model
+                </label>
+                <select
+                  id="gemini-model-select"
+                  value={settings.model}
+                  onChange={(e) => void onUpdateSettings({ model: e.target.value })}
+                  className="bg-[#151722] border border-white/10 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-violet-500"
+                >
+                  <option value="gemini-4-hydrogen">gemini-4-hydrogen (Balanced Co-Host)</option>
+                  <option value="gemini-helium">gemini-helium (Ultra-Fast Chat)</option>
+                  <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (High Volume)</option>
+                  <option value="gemma-4-26b-a4b-it">gemma-4-26b-a4b-it (Gemma 4 26B MoE)</option>
+                </select>
+              </div>
+            )}
+
+            {activeProvider === 'ollama' && (
+              <div className="flex items-center gap-2">
+                <label className="text-xs text-slate-400" htmlFor="ollama-model-input">
+                  Ollama Model
+                </label>
+                {providerStatus && providerStatus.ollamaModels.length > 0 ? (
+                  <select
+                    id="ollama-model-input"
+                    value={settings.ollamaModel || providerStatus.ollamaModels[0]}
+                    onChange={(e) => void onUpdateSettings({ ollamaModel: e.target.value })}
+                    className="bg-[#151722] border border-white/10 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-violet-500"
+                  >
+                    {providerStatus.ollamaModels.map((m) => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    id="ollama-model-input"
+                    type="text"
+                    value={settings.ollamaModel || 'llama3.2'}
+                    onChange={(e) => void onUpdateSettings({ ollamaModel: e.target.value })}
+                    className="w-36 bg-[#151722] border border-white/10 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-violet-500"
+                    placeholder="llama3.2"
+                  />
+                )}
+                <button
+                  type="button"
+                  onClick={() => void loadProviderStatus()}
+                  disabled={checkingProviders}
+                  title="Refresh local Ollama models"
+                  className="p-2 rounded-lg bg-[#151722] hover:bg-white/10 border border-white/10 text-slate-300 transition-colors"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${checkingProviders ? 'animate-spin' : ''}`} />
+                </button>
+              </div>
+            )}
+
+            {activeProvider === 'openai' && (
+              <div className="flex items-center gap-2">
+                <label className="text-xs text-slate-400" htmlFor="openai-model-select">
+                  Model
+                </label>
+                <select
+                  id="openai-model-select"
+                  value={settings.model.startsWith('gpt-') ? settings.model : 'gpt-4o-mini'}
+                  onChange={(e) => void onUpdateSettings({ model: e.target.value })}
+                  className="bg-[#151722] border border-white/10 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-violet-500"
+                >
+                  <option value="gpt-4o-mini">gpt-4o-mini</option>
+                  <option value="gpt-4.1-mini">gpt-4.1-mini</option>
+                  <option value="gpt-4o">gpt-4o</option>
+                </select>
+              </div>
+            )}
           </div>
         </div>
+
+        {providerStatus && activeProvider === 'gemini' && !providerStatus.geminiConfigured && (
+          <div className="rounded-xl bg-[#151722] border border-amber-500/30 px-4 py-3 text-xs text-amber-200 leading-relaxed">
+            <strong>No GEMINI_API_KEY in .env yet.</strong> Get a free Gemini key at{' '}
+            <a
+              href="https://aistudio.google.com/apikey"
+              target="_blank"
+              rel="noreferrer"
+              className="underline text-amber-100"
+            >
+              aistudio.google.com/apikey
+            </a>
+            , or switch <strong>AI Provider</strong> above to <strong>Ollama (Free Local - No Key)</strong> to run free AI on your PC with zero keys.
+          </div>
+        )}
+
+        {providerStatus && activeProvider === 'ollama' && !providerStatus.ollamaAvailable && (
+          <div className="rounded-xl bg-[#151722] border border-blue-500/30 px-4 py-3 text-xs text-slate-300 leading-relaxed">
+            Ollama is not detected at <span className="font-mono-tabular text-blue-300">{providerStatus.ollamaBaseUrl}</span>. Install{' '}
+            <a
+              href="https://ollama.com"
+              target="_blank"
+              rel="noreferrer"
+              className="underline text-blue-300"
+            >
+              ollama.com
+            </a>
+            , run <span className="font-mono-tabular text-white">ollama pull llama3.2</span>, then click refresh.
+          </div>
+        )}
+
+        {providerStatus && activeProvider === 'openai' && !providerStatus.openaiConfigured && (
+          <div className="rounded-xl bg-[#151722] border border-amber-500/30 px-4 py-3 text-xs text-amber-200 leading-relaxed">
+            Add <span className="font-mono-tabular">OPENAI_API_KEY</span> to your <span className="font-mono-tabular">.env</span> file and restart the server.
+          </div>
+        )}
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           {PERSONALITIES.map((p) => {

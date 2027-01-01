@@ -80,37 +80,94 @@ function StreamerDashboard() {
   const audioEnabledRef = useRef(audioEnabled);
   audioEnabledRef.current = audioEnabled;
   const activeAudioRef = useRef<HTMLAudioElement | null>(null);
+  const lastSpeechAtRef = useRef<number>(0);
+  const refreshTimerRef = useRef<number | null>(null);
+  const refreshInFlightRef = useRef(false);
 
   const playAudioClip = useCallback((base64: string, mimeType: string) => {
     if (!audioEnabledRef.current) return;
     if (activeAudioRef.current) {
       activeAudioRef.current.pause();
+      activeAudioRef.current.onended = null;
+      activeAudioRef.current.onerror = null;
+      activeAudioRef.current.src = '';
       activeAudioRef.current = null;
     }
     const audio = new Audio(`data:${mimeType};base64,${base64}`);
     activeAudioRef.current = audio;
     setIsSpeakingAudio(true);
-    audio.onended = () => setIsSpeakingAudio(false);
-    audio.onerror = () => setIsSpeakingAudio(false);
-    void audio.play().catch(() => setIsSpeakingAudio(false));
+    const done = () => {
+      if (activeAudioRef.current === audio) {
+        activeAudioRef.current = null;
+      }
+      setIsSpeakingAudio(false);
+    };
+    audio.onended = done;
+    audio.onerror = done;
+    void audio.play().catch(done);
   }, []);
 
-  const refreshViewersAndCommands = useCallback(async () => {
-    const [vRes, cRes, rRes, uRes] = await Promise.all([
-      fetch('/api/viewers'),
-      fetch('/api/commands'),
-      fetch('/api/rewards'),
-      fetch('/api/usage'),
-    ]);
-    if (vRes.ok) setViewers((await vRes.json()) as ViewerProfile[]);
-    if (cRes.ok) setCommands((await cRes.json()) as CustomCommand[]);
-    if (rRes.ok) setRewards((await rRes.json()) as ViewerReward[]);
-    if (uRes.ok) {
-      const uData = (await uRes.json()) as { summary: UsageSummary; logs: UsageLogEntry[] };
-      setUsage(uData.summary);
-      setUsageLogs(uData.logs);
+  const speakBrowserTts = useCallback((text: string) => {
+    if (!audioEnabledRef.current) return;
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    const now = Date.now();
+    // Avoid rapid cancel/speak bursts that lock Chromium speechSynthesis on Windows
+    if (window.speechSynthesis.speaking && now - lastSpeechAtRef.current < 2500) {
+      return;
+    }
+    lastSpeechAtRef.current = now;
+    try {
+      if (window.speechSynthesis.speaking || window.speechSynthesis.pending) {
+        window.speechSynthesis.cancel();
+      }
+      const utterance = new SpeechSynthesisUtterance(text);
+      utterance.rate = 1.03;
+      const safetyTimer = window.setTimeout(() => setIsSpeakingAudio(false), 12000);
+      utterance.onstart = () => setIsSpeakingAudio(true);
+      utterance.onend = () => {
+        window.clearTimeout(safetyTimer);
+        setIsSpeakingAudio(false);
+      };
+      utterance.onerror = () => {
+        window.clearTimeout(safetyTimer);
+        setIsSpeakingAudio(false);
+      };
+      window.speechSynthesis.speak(utterance);
+    } catch {
+      setIsSpeakingAudio(false);
     }
   }, []);
+
+  const refreshViewersAndCommandsNow = useCallback(async () => {
+    if (refreshInFlightRef.current) return;
+    refreshInFlightRef.current = true;
+    try {
+      const [vRes, cRes, rRes, uRes] = await Promise.all([
+        fetch('/api/viewers'),
+        fetch('/api/commands'),
+        fetch('/api/rewards'),
+        fetch('/api/usage'),
+      ]);
+      if (vRes.ok) setViewers((await vRes.json()) as ViewerProfile[]);
+      if (cRes.ok) setCommands((await cRes.json()) as CustomCommand[]);
+      if (rRes.ok) setRewards((await rRes.json()) as ViewerReward[]);
+      if (uRes.ok) {
+        const uData = (await uRes.json()) as { summary: UsageSummary; logs: UsageLogEntry[] };
+        setUsage(uData.summary);
+        setUsageLogs(uData.logs);
+      }
+    } finally {
+      refreshInFlightRef.current = false;
+    }
+  }, []);
+
+  const refreshViewersAndCommands = useCallback(() => {
+    if (refreshTimerRef.current !== null) return;
+    refreshTimerRef.current = window.setTimeout(() => {
+      refreshTimerRef.current = null;
+      void refreshViewersAndCommandsNow();
+    }, 1500);
+  }, [refreshViewersAndCommandsNow]);
 
   useEffect(() => {
     const loadBootstrap = async () => {
@@ -195,6 +252,11 @@ function StreamerDashboard() {
               setAvatarExpression(payload.expression);
               playAudioClip(payload.audioBase64, payload.mimeType);
               break;
+            case 'tts:speak':
+              setLatestSubtitle(payload.text);
+              setAvatarExpression(payload.expression);
+              speakBrowserTts(payload.text);
+              break;
             case 'usage:updated':
               setUsage(payload.usage);
               void refreshViewersAndCommands();
@@ -225,9 +287,10 @@ function StreamerDashboard() {
     return () => {
       unmounted = true;
       if (reconnectTimer) window.clearTimeout(reconnectTimer);
+      if (refreshTimerRef.current !== null) window.clearTimeout(refreshTimerRef.current);
       ws?.close();
     };
-  }, [playAudioClip, refreshViewersAndCommands]);
+  }, [playAudioClip, refreshViewersAndCommands, speakBrowserTts]);
 
   const handleUpdateSettings = async (patch: Partial<BruiserSettings>) => {
     setErrorBanner(null);

@@ -6,7 +6,7 @@ import cookieParser from 'cookie-parser';
 import express from 'express';
 import { createServer as createViteServer } from 'vite';
 import { WebSocket, WebSocketServer } from 'ws';
-import { generateSpeechAudio } from './server/ai.ts';
+import { generateSpeechAudio, getOllamaBaseUrl, listOllamaModels } from './server/ai.ts';
 import { db } from './server/db.ts';
 import {
   SESSION_COOKIE_NAME,
@@ -709,13 +709,26 @@ app.post('/api/youtube/link', async (req, res) => {
 
   if (raw.startsWith('http://') || raw.startsWith('https://')) {
     try {
-      const oembedResp = await fetch(
-        `https://www.youtube.com/oembed?url=${encodeURIComponent(raw)}&format=json`,
-      );
-      if (oembedResp.ok) {
-        const meta = (await oembedResp.json()) as { title?: string; author_name?: string };
-        resolvedTitle = meta.title ?? null;
-        resolvedAuthor = meta.author_name ?? null;
+      const parsedUrl = new URL(raw);
+      const allowedHosts = new Set([
+        'youtube.com',
+        'www.youtube.com',
+        'm.youtube.com',
+        'youtu.be',
+      ]);
+      if (
+        (parsedUrl.protocol === 'https:' || parsedUrl.protocol === 'http:') &&
+        allowedHosts.has(parsedUrl.hostname.toLowerCase())
+      ) {
+        const oembedResp = await fetch(
+          `https://www.youtube.com/oembed?url=${encodeURIComponent(parsedUrl.toString())}&format=json`,
+          { signal: AbortSignal.timeout(5000) },
+        );
+        if (oembedResp.ok) {
+          const meta = (await oembedResp.json()) as { title?: string; author_name?: string };
+          resolvedTitle = meta.title ?? null;
+          resolvedAuthor = meta.author_name ?? null;
+        }
       }
     } catch {
       // Non-fatal; still persist the URL/ID
@@ -755,6 +768,17 @@ app.get('/api/bootstrap', (_req, res) => {
     usageLogs: db.getRecentUsageLogs(25),
     activeTrivia: orchestrator.getActiveTrivia(),
     avatarExpression: orchestrator.getCurrentExpression(),
+  });
+});
+
+app.get('/api/providers/status', async (_req, res) => {
+  const ollama = await listOllamaModels();
+  res.json({
+    geminiConfigured: Boolean(process.env['GEMINI_API_KEY']),
+    openaiConfigured: Boolean(process.env['OPENAI_API_KEY']),
+    ollamaAvailable: ollama.available,
+    ollamaModels: ollama.models,
+    ollamaBaseUrl: getOllamaBaseUrl(),
   });
 });
 
@@ -822,6 +846,16 @@ app.post('/api/tts/test', async (req, res) => {
     (req.body as { text?: string })?.text?.trim() ||
     `Mic check! ${settings.botName} is locked in and ready to co-host the stream.`;
 
+  if (!process.env['GEMINI_API_KEY']) {
+    orchestrator.emit({
+      type: 'tts:speak',
+      text,
+      expression: 'speaking',
+    });
+    res.json({ fallback: 'browser', text });
+    return;
+  }
+
   try {
     const audio = await generateSpeechAudio({
       text,
@@ -829,7 +863,12 @@ app.post('/api/tts/test', async (req, res) => {
       style: settings.ttsStyle,
     });
     if (!audio) {
-      res.status(500).json({ error: 'Gemini TTS returned no audio data.' });
+      orchestrator.emit({
+        type: 'tts:speak',
+        text,
+        expression: 'speaking',
+      });
+      res.json({ fallback: 'browser', text });
       return;
     }
     orchestrator.emit({

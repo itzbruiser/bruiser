@@ -32,10 +32,16 @@ export class TwitchIrcAdapter implements PlatformAdapter {
   private channel = '';
   private readOnly = false;
 
+  private readonly onMessage: (msg: NormalizedChatMessage) => Promise<void>;
+  private readonly onStatusChange: (connected: boolean, error: string | null) => void;
+
   constructor(
-    private readonly onMessage: (msg: NormalizedChatMessage) => Promise<void>,
-    private readonly onStatusChange: (connected: boolean, error: string | null) => void,
-  ) {}
+    onMessage: (msg: NormalizedChatMessage) => Promise<void>,
+    onStatusChange: (connected: boolean, error: string | null) => void,
+  ) {
+    this.onMessage = onMessage;
+    this.onStatusChange = onStatusChange;
+  }
 
   isConnected(): boolean {
     return this.connected;
@@ -182,7 +188,13 @@ export class TwitchIrcAdapter implements PlatformAdapter {
   async sendChatMessage(text: string): Promise<void> {
     if (this.readOnly) return;
     if (!this.ws || !this.connected || this.ws.readyState !== WebSocket.OPEN) return;
-    const sanitized = text.replace(/[\r\n]+/g, ' ').slice(0, 495);
+    const sanitized = text
+      .replace(/[\u0000-\u001F\u007F\r\n]+/g, ' ')
+      .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '')
+      .replace(/^\s*[/.]+/, '')
+      .trim()
+      .slice(0, 495);
+    if (!sanitized) return;
     this.ws.send(`PRIVMSG #${this.channel} :${sanitized}`);
   }
 

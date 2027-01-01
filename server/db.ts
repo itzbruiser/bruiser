@@ -18,7 +18,9 @@ const DEFAULT_SETTINGS: BruiserSettings = {
   commandPrefix: '!',
   aiEnabled: true,
   emergencyMuted: false,
-  model: 'gemini-4-hydrogen',
+  aiProvider: 'gemini',
+  model: 'gemma-4-26b-a4b-it',
+  ollamaModel: 'llama3.2',
   personalityPreset: 'funny',
   customPersonalityPrompt:
     'Quick-witted gaming co-host with dry humor, hype energy during clutch moments, and zero robotic phrasing.',

@@ -8,7 +8,10 @@ export type PersonalityPreset =
   | 'savage'
   | 'custom';
 
+export type AiProviderId = 'gemini' | 'ollama' | 'openai';
+
 export type GeminiModelId =
+  | 'gemma-4-26b-a4b-it'
   | 'gemini-4-hydrogen'
   | 'gemini-helium'
   | 'gemini-3.5-flash-lite';
@@ -60,7 +63,9 @@ export interface BruiserSettings {
   commandPrefix: string;
   aiEnabled: boolean;
   emergencyMuted: boolean;
-  model: GeminiModelId;
+  aiProvider: AiProviderId;
+  model: string;
+  ollamaModel: string;
   personalityPreset: PersonalityPreset;
   customPersonalityPrompt: string;
   spontaneousChance: number;
@@ -230,6 +235,11 @@ export type ServerWsEvent =
       type: 'tts:audio';
       audioBase64: string;
       mimeType: string;
+      text: string;
+      expression: AvatarExpression;
+    }
+  | {
+      type: 'tts:speak';
       text: string;
       expression: AvatarExpression;
     }

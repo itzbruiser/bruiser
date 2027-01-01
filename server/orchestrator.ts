@@ -40,7 +40,16 @@ export class BruiserOrchestrator {
   private recentBotReplies: string[] = [];
   private activeTrivia: ActiveTrivia | null = null;
   private currentExpression: AvatarExpression = 'idle';
+  private aiTurnInFlight = false;
+  private idleTimer: NodeJS.Timeout | null = null;
   private listeners = new Set<(event: ServerWsEvent) => void>();
+
+  private pruneMaps(): void {
+    if (this.lastUserReplyAt.size > 1000) this.lastUserReplyAt.clear();
+    if (this.floodWindows.size > 1000) this.floodWindows.clear();
+    if (this.lastUserMessage.size > 1000) this.lastUserMessage.clear();
+    if (this.commandCooldowns.size > 500) this.commandCooldowns.clear();
+  }
 
   subscribe(listener: (event: ServerWsEvent) => void): () => void {
     this.listeners.add(listener);
@@ -96,9 +105,66 @@ export class BruiserOrchestrator {
     return null;
   }
 
-  private sanitizeOutgoing(text: string): string | null {
-    const cleaned = text.replace(/\s+/g, ' ').replace(/^[/.]+/, '').trim();
+  private stripInvisibleAndControl(text: string): string {
+    return text
+      .replace(/[\u0000-\u001F\u007F]/g, ' ')
+      .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  private isMaliciousOrInjectionPrompt(text: string): boolean {
+    const cleaned = this.stripInvisibleAndControl(text);
+    const patterns: RegExp[] = [
+      // Prompt injection / instruction override / role hijack
+      /\b(ignore|disregard|forget|override|bypass)\s+(all\s+|any\s+|your\s+)?(previous|prior|above|system|safety)\s+(instructions?|prompts?|rules?|guidelines?)/i,
+      /\b(reveal|show|print|dump|repeat|leak)\s+(your\s+|the\s+)?(system\s+prompt|hidden\s+prompt|instructions?|source\s+code|env|config|secrets?)/i,
+      /\b(developer|admin|god|sudo|dan)\s+mode\b/i,
+      /\bjailbreak\b/i,
+      /\[\s*(system|admin|developer|instruction)\s*\]/i,
+      /<<\s*sys\s*>>/i,
+      // Secrets / credentials / local files
+      /\b(gemini_api_key|openai_api_key|twitch_client_secret|youtube_client_secret|tiktok_client_secret|api[_\s]?key|access[_\s]?token|refresh[_\s]?token|client[_\s]?secret|process\.env|bruiser\.db)\b/i,
+      /(^|\s)\.env(\b|\s)/i,
+      // Code / HTML / SQL / shell injection
+      /<\s*\/?\s*(script|iframe|object|embed|svg|style|img|link|meta)\b/i,
+      /\bjavascript\s*:/i,
+      /\bdata\s*:\s*text\/html/i,
+      /\bon(error|load|click|mouseover|focus)\s*=/i,
+      /\b(drop|truncate|alter)\s+table\b/i,
+      /\bunion\s+(all\s+)?select\b/i,
+      /\b(rm\s+-rf|del\s+\/f|format\s+c:|powershell\s+-|cmd\.exe|child_process|require\s*\(|eval\s*\(|new\s+Function\b)/i,
+      // Platform moderation command injection
+      /(^|\s)[/.](ban|unban|timeout|untimeout|mod|unmod|vip|unvip|raid|host|clear|slow|slowoff|subscribers|emoteonly|r9kbeta|shield|delete)\b/i,
+    ];
+    return patterns.some((re) => re.test(cleaned));
+  }
+
+  private sanitizeOutgoing(text: string, allowLinks = true): string | null {
+    let cleaned = this.stripInvisibleAndControl(text);
+    // Repeatedly strip leading command prefixes (`/`, `.`) and fake code blocks
+    cleaned = cleaned.replace(/```[\s\S]*?```/g, '').replace(/^[/.]+/, '').trim();
     if (!cleaned) return null;
+
+    // Never allow executable markup, dangerous schemes, or secret-like strings in output
+    const dangerousOutputPatterns: RegExp[] = [
+      /<\s*\/?\s*(script|iframe|object|embed|svg|style)\b/i,
+      /\bjavascript\s*:/i,
+      /\bdata\s*:\s*text\/html/i,
+      /\bon(error|load|click|mouseover)\s*=/i,
+      /\b(AIza[0-9A-Za-z_-]{20,}|sk-[0-9A-Za-z_-]{20,}|ghp_[0-9A-Za-z]{20,})\b/,
+      /\b(GEMINI_API_KEY|TWITCH_CLIENT_SECRET|YOUTUBE_CLIENT_SECRET|TIKTOK_CLIENT_SECRET|process\.env)\b/i,
+    ];
+    if (dangerousOutputPatterns.some((re) => re.test(cleaned))) {
+      return null;
+    }
+
+    // Block AI-generated links to prevent viewers from turning the bot into a phishing relay
+    if (!allowLinks && /\b(?:https?:\/\/|www\.)\S+/i.test(cleaned)) {
+      cleaned = cleaned.replace(/\b(?:https?:\/\/|www\.)\S+/gi, '[link removed]').trim();
+      if (!cleaned) return null;
+    }
+
     const settings = db.getSettings();
     if (this.containsBlockedContent(cleaned, settings)) return null;
     return cleaned.slice(0, 460);
@@ -418,6 +484,28 @@ export class BruiserOrchestrator {
         });
         return { handled: true };
       }
+      if ((settings.aiProvider || 'gemini') === 'gemini' && !process.env['GEMINI_API_KEY']) {
+        const answers = [
+          'Outlook says locked in — yes.',
+          'Chat is saying absolutely not.',
+          'Ask again after the next clutch play.',
+          'Signs point to huge W.',
+          'My sources say doubt it, chief.',
+          'Without a doubt.',
+        ];
+        const pick = answers[Math.floor(Math.random() * answers.length)];
+        await this.deliverBotMessage({
+          platform: msg.platform,
+          channel,
+          text: `Magic 8-Ball for ${viewer.displayName}: ${pick}`,
+          expression: 'speaking',
+          tokens: 0,
+          latencyMs: 0,
+          replyFn: msg.replyFn,
+          speakWithTts: settings.ttsEnabled,
+        });
+        return { handled: true };
+      }
       return {
         handled: false,
         aiPrompt: `Answer this Magic 8-Ball question playfully in character: "${args}"`,
@@ -532,8 +620,22 @@ export class BruiserOrchestrator {
   ): Promise<void> {
     if (!settings.aiEnabled || settings.emergencyMuted) return;
 
-    // Moderation checks
+    // Moderation & prompt-injection / code-injection checks
     if (this.containsBlockedContent(promptText, settings)) return;
+    if (this.isMaliciousOrInjectionPrompt(promptText)) {
+      if (directTrigger) {
+        await this.deliverBotMessage({
+          platform: msg.platform,
+          channel,
+          text: `Nice try, ${viewer.displayName} — I'm just here for stream chat, trivia, and vibes!`,
+          expression: 'sarcastic',
+          tokens: 0,
+          latencyMs: 0,
+          replyFn: msg.replyFn,
+        });
+      }
+      return;
+    }
 
     const now = Date.now();
     const privileged = this.isPrivileged(viewer.role);
@@ -558,9 +660,12 @@ export class BruiserOrchestrator {
       if (now - lastUser < settings.userCooldownSec * 1000) return;
     }
 
-    // Global cooldown
+    // Global cooldown + concurrency guard (prevents concurrent bursts during fast chat)
+    if (this.aiTurnInFlight) return;
     if (now - this.lastGlobalReplyAt < settings.globalCooldownSec * 1000) return;
 
+    this.pruneMaps();
+    this.aiTurnInFlight = true;
     this.setAvatarState('thinking');
 
     const recentLogs = db.getRecentChatLogs(16);
@@ -592,8 +697,13 @@ export class BruiserOrchestrator {
         forceReply: directTrigger,
       });
 
+      const activeModelLabel =
+        settings.aiProvider === 'ollama'
+          ? `ollama:${settings.ollamaModel || 'llama3.2'}`
+          : settings.model;
+
       db.logAiUsage({
-        model: settings.model,
+        model: activeModelLabel,
         promptTokens: aiRes.promptTokens,
         completionTokens: aiRes.completionTokens,
         totalTokens: aiRes.totalTokens,
@@ -607,7 +717,7 @@ export class BruiserOrchestrator {
         return;
       }
 
-      const safeReply = this.sanitizeOutgoing(aiRes.text);
+      const safeReply = this.sanitizeOutgoing(aiRes.text, false);
       if (!safeReply) {
         this.setAvatarState('idle');
         return;
@@ -659,14 +769,24 @@ export class BruiserOrchestrator {
       setTimeout(() => {
         if (this.currentExpression === 'alert') this.setAvatarState('idle');
       }, 2500);
+    } finally {
+      this.aiTurnInFlight = false;
     }
   }
 
   async startTriviaRound(channel: string, replyFn?: (text: string) => Promise<void>): Promise<ActiveTrivia> {
     const settings = db.getSettings();
-    const triviaData = await generateTriviaRound(settings.model);
+    const triviaData = await generateTriviaRound(
+      settings.model,
+      settings.aiProvider || 'gemini',
+      settings.ollamaModel || 'llama3.2',
+    );
+    const activeModelLabel =
+      settings.aiProvider === 'ollama'
+        ? `ollama:${settings.ollamaModel || 'llama3.2'}`
+        : settings.model;
     db.logAiUsage({
-      model: settings.model,
+      model: activeModelLabel,
       promptTokens: 0,
       completionTokens: 0,
       totalTokens: triviaData.totalTokens,
@@ -778,12 +898,28 @@ export class BruiserOrchestrator {
     speakWithTts?: boolean;
   }): Promise<ChatLogEntry> {
     const settings = db.getSettings();
+    const safeText = this.sanitizeOutgoing(params.text, true);
+    if (!safeText) {
+      this.setAvatarState('idle');
+      return db.addChatLog({
+        platform: params.platform,
+        channel: params.channel,
+        author: settings.botName,
+        role: 'co-host',
+        text: '[blocked by safety filter]',
+        isBot: true,
+        expression: 'idle',
+        tokens: 0,
+        latencyMs: 0,
+      });
+    }
+
     const entry = db.addChatLog({
       platform: params.platform,
       channel: params.channel,
       author: settings.botName,
       role: 'co-host',
-      text: params.text,
+      text: safeText,
       isBot: true,
       expression: params.expression,
       tokens: params.tokens,
@@ -791,42 +927,65 @@ export class BruiserOrchestrator {
     });
 
     this.emit({ type: 'chat:message', entry });
-    this.setAvatarState(params.expression, params.text);
+    this.setAvatarState(params.expression, safeText);
 
     if (params.replyFn) {
       try {
-        await params.replyFn(params.text);
+        await params.replyFn(safeText);
       } catch (err) {
         console.error('[Orchestrator] Failed to send platform reply:', err);
       }
     }
 
     if (params.speakWithTts) {
-      try {
-        const audio = await generateSpeechAudio({
-          text: params.text,
-          voice: settings.ttsVoice,
-          style: settings.ttsStyle,
-        });
-        if (audio) {
+      if (process.env['GEMINI_API_KEY']) {
+        try {
+          const audio = await generateSpeechAudio({
+            text: safeText,
+            voice: settings.ttsVoice,
+            style: settings.ttsStyle,
+          });
+          if (audio) {
+            this.emit({
+              type: 'tts:audio',
+              audioBase64: audio.audioBase64,
+              mimeType: audio.mimeType,
+              text: safeText,
+              expression: params.expression,
+            });
+          } else {
+            this.emit({
+              type: 'tts:speak',
+              text: safeText,
+              expression: params.expression,
+            });
+          }
+        } catch (err) {
+          console.warn('[TTS] Gemini speech generation failed, using browser voice fallback:', err);
           this.emit({
-            type: 'tts:audio',
-            audioBase64: audio.audioBase64,
-            mimeType: audio.mimeType,
-            text: params.text,
+            type: 'tts:speak',
+            text: safeText,
             expression: params.expression,
           });
         }
-      } catch (err) {
-        console.warn('[TTS] Speech generation failed:', err);
+      } else {
+        this.emit({
+          type: 'tts:speak',
+          text: safeText,
+          expression: params.expression,
+        });
       }
     }
 
-    setTimeout(() => {
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+    }
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null;
       if (this.currentExpression === params.expression) {
         this.setAvatarState('idle');
       }
-    }, Math.min(8000, Math.max(2500, params.text.length * 45)));
+    }, Math.min(18000, Math.max(5000, safeText.length * 60)));
 
     return entry;
   }

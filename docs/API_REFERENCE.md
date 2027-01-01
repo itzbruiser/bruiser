@@ -9,8 +9,20 @@ All REST endpoints are served on the same origin as the dashboard (`http://local
 ### `GET /api/bootstrap`
 Returns the full initial studio state: `settings`, `twitch`, `accounts`, `chatLogs` (last 80), `commands`, `viewers` (top 50), `rewards`, `usage`, `usageLogs` (last 25), `activeTrivia`, and `avatarExpression`.
 
+### `GET /api/providers/status`
+Checks which AI providers are configured or reachable without returning any API keys:
+```json
+{
+  "geminiConfigured": true,
+  "openaiConfigured": false,
+  "ollamaAvailable": false,
+  "ollamaModels": [],
+  "ollamaBaseUrl": "http://127.0.0.1:11434"
+}
+```
+
 ### `PUT /api/settings`
-Merges a partial `BruiserSettings` JSON body into SQLite and emits `settings:updated` to all WebSocket clients.
+Merges a partial `BruiserSettings` JSON body (including `aiProvider`: `'gemini' | 'ollama' | 'openai'`, `model` defaulting to `'gemma-4-26b-a4b-it'`, and `ollamaModel`) into SQLite and emits `settings:updated` to all WebSocket clients.
 
 ### `GET /api/export/bundle`
 Downloads `bruiser-ai-config.json` containing current `settings`, `commands`, `rewards`, registered `oauthCallbacks`, and `obsOverlays` URLs.
@@ -37,7 +49,7 @@ Injects a simulated or streamer chat message through the full `BruiserOrchestrat
 Clears all rows in `chat_logs`.
 
 ### `POST /api/tts/test`
-Generates a test Gemini TTS WAV clip (`gemini-3.8-flash-lite-tts`) using current `ttsVoice` and `ttsStyle`, emits `tts:audio` over WebSocket, and returns `{ audioBase64, mimeType }`.
+Generates a test Gemini TTS WAV clip (`gemini-3.8-flash-lite-tts`, 20s timeout) using current `ttsVoice` and `ttsStyle`, emits `tts:audio` over WebSocket, and returns `{ audioBase64, mimeType }`. When Gemini TTS is unavailable or running without a Gemini key, emits `tts:speak` for browser `window.speechSynthesis` playback instead.
 
 - **Optional Body:** `{ "text": "Custom mic check phrase" }`
 
@@ -112,7 +124,7 @@ Connects or disconnects YouTube Live Chat polling/posting (requires YouTube OAut
 - **Body:** `{ "action": "connect" | "disconnect", "videoId": "optional_url_or_video_id" }`
 
 ### `POST /api/youtube/link`
-Saves a YouTube stream URL/ID without OAuth and resolves stream metadata via YouTube `oembed` when a full URL is provided.
+Saves a YouTube stream URL/ID without OAuth and resolves stream metadata via YouTube `oembed` when a valid official YouTube URL (`youtube.com`, `www.youtube.com`, `m.youtube.com`, or `youtu.be` over `http:`/`https:`) is provided (`5s` timeout).
 - **Body:** `{ "channelOrUrl": "https://www.youtube.com/watch?v=..." }`
 
 ### `POST /api/tiktok/link`

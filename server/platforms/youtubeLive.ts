@@ -47,15 +47,26 @@ export class YouTubeLiveAdapter implements PlatformAdapter {
   private botChannelId: string | null = null;
   private seenMessageIds = new Set<string>();
 
+  private readonly onMessage: (msg: NormalizedChatMessage) => Promise<void>;
+  private readonly onStatusChange: (
+    connected: boolean,
+    liveChatId: string | null,
+    liveTitle: string | null,
+    error: string | null,
+  ) => void;
+
   constructor(
-    private readonly onMessage: (msg: NormalizedChatMessage) => Promise<void>,
-    private readonly onStatusChange: (
+    onMessage: (msg: NormalizedChatMessage) => Promise<void>,
+    onStatusChange: (
       connected: boolean,
       liveChatId: string | null,
       liveTitle: string | null,
       error: string | null,
     ) => void,
-  ) {}
+  ) {
+    this.onMessage = onMessage;
+    this.onStatusChange = onStatusChange;
+  }
 
   isConnected(): boolean {
     return this.connected;

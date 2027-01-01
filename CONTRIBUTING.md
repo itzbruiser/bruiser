@@ -6,26 +6,30 @@ Thank you for helping improve Bruiser AI! Whether you are adding a new livestrea
 
 ### Requirements
 
-- **Node.js `>= 22.0.0`** (required for the built-in `node:sqlite` `DatabaseSync` module)
+- **Node.js `>= 22.0.0`** (required for the built-in `node:sqlite` `DatabaseSync` module; compatible with Node 26)
 - **npm**
-- A Gemini API key (`GEMINI_API_KEY`) for testing live AI generation and TTS
+- A Gemini API key (`GEMINI_API_KEY`, default `gemma-4-26b-a4b-it`), local **Ollama** (keyless), or an OpenAI-compatible API key (`OPENAI_API_KEY`)
 
 ### Setup
 
 ```bash
 npm install
 cp .env.example .env
-# Add GEMINI_API_KEY and APP_URL to .env
+# Add GEMINI_API_KEY (or leave unset to use local Ollama) and APP_URL to .env
 npm run dev
 ```
 
+You can also run the automated setup scripts (`./scripts/setup.sh` on macOS/Linux or `powershell -ExecutionPolicy Bypass -File .\scripts\setup.ps1` on Windows).
+
 ## Coding Conventions
 
-- **TypeScript Everywhere:** Keep strict typing across `server/`, `server.ts`, and `src/`. Shared domain types live in `src/types/bruiser.ts`.
-- **Server-Side AI & Secrets:** Never import `@google/genai` or read secret keys in `src/`. All Gemini calls (`ai.interactions.create` and TTS) and OAuth token exchanges must run inside `server/`.
-- **Gemini SDK Pattern:** Use `ai.interactions.create(...)` in `server/ai.ts`. Avoid legacy `generateContent` calls and keep `store: false` on interactive co-host turns.
+- **TypeScript & Node 26 Compatibility:** Keep strict typing across `server/`, `server.ts`, and `src/`. Shared domain types live in `src/types/bruiser.ts`. Avoid TypeScript constructor parameter properties (`private readonly x` inside `constructor(...)`) in `server/` — use explicit class fields so `node server.ts` runs cleanly on Node 26.
+- **Server-Side AI & Secrets:** Never import `@google/genai` or read secret keys in `src/`. All AI calls (Gemini/Gemma, Ollama, OpenAI, and TTS) and OAuth token exchanges must run inside `server/`.
+- **Gemini & Gemma SDK Pattern:** Use `ai.interactions.create(...)` in `server/ai.ts` with `store: false` and `withTimeout(...)`. Guard Gemini-only parameters (`thinking_level` and strict JSON `response_format.schema`) behind `model.startsWith('gemini-')` so Gemma models (like default `gemma-4-26b-a4b-it`) do not fail with HTTP 400.
+- **Input/Output Safety:** Always wrap untrusted viewer text using `neutralizeUntrustedText()` in `server/ai.ts` and route outgoing replies through `deliverBotMessage()` (`sanitizeOutgoing()`) in `server/orchestrator.ts`.
+- **Windows Scripts:** Keep all `.ps1` and `.bat` files in pure 7-bit ASCII so Windows PowerShell 5.1 parses them cleanly.
 - **Platform Adapters:** Implement `PlatformAdapter` and emit `NormalizedChatMessage` events into `orchestrator.processIncomingMessage(...)`. See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
-- **UI & Styling:** Use Tailwind CSS utility classes in `src/components/`. Keep overlays (`ObsOverlayView.tsx`) completely transparent (`obs-transparent`) and lightweight (`pointer-events-none`).
+- **UI & Styling:** Use Tailwind CSS utility classes in `src/components/`. Keep overlays (`ObsOverlayView.tsx`) completely transparent (`obs-transparent`), non-interactive (`pointer-events-none`), and respectful of the reply/notification queue timers.
 
 ## Verification Before Opening a Pull Request
 
