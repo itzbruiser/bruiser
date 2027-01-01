@@ -1,6 +1,6 @@
 # Bruiser AI
 
-**Version `0.5.0`** · **AI-Powered Streaming Chatbot, Virtual Co-Host & OBS Browser-Source Overlay Studio** · [GitHub](https://github.com/itzbruiser/bruiser) · [Patch Notes](PATCH_NOTES.md)
+**Version `0.5.1`** · **AI-Powered Streaming Chatbot, Virtual Co-Host & OBS Browser-Source Overlay Studio** · [GitHub](https://github.com/itzbruiser/bruiser) · [Patch Notes](PATCH_NOTES.md)
 
 Bruiser AI is a full-stack virtual co-host for livestreamers. It connects to live chat, responds naturally using Google's Gemini Interactions API, speaks aloud with Gemini Text-to-Speech, animates an expressive studio avatar, tracks returning viewers with loyalty points and memory notes, runs live trivia and custom rewards, and outputs transparent WebSocket-synced browser overlays for OBS Studio and Streamlabs Desktop.
 
@@ -179,7 +179,7 @@ Default prefix is `!` (customizable in **Moderation & Commands**).
 
 | Command | Description |
 | --- | --- |
-| `!ask <prompt>` | Directly asks Bruiser AI a question in character. |
+| `!bot <prompt>` (alias: `!ask`) | Directly asks Bruiser AI a question in character. |
 | `!trivia` | Starts a live AI-generated trivia round (`+150` loyalty points to the first correct chatter). |
 | `!answer <guess>` | Submits a trivia guess (chatters can also type the answer directly in chat). |
 | `!8ball <question>` | Answers a yes/no question using the active AI persona. |

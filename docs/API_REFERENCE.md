@@ -39,7 +39,7 @@ Injects a simulated or streamer chat message through the full `BruiserOrchestrat
   {
     "author": "Streamer",
     "role": "broadcaster",
-    "text": "!ask what should we play next?",
+    "text": "!bot what should we play next?",
     "platform": "twitch"
   }
   ```

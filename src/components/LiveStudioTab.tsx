@@ -173,10 +173,10 @@ export function LiveStudioTab({
             <div className="flex flex-wrap justify-center gap-2 pt-2">
               <button
                 type="button"
-                onClick={() => runQuickPrompt('!ask Roast my aim and tell me what game we should play next')}
+                onClick={() => runQuickPrompt('!bot Roast my aim and tell me what game we should play next')}
                 className="px-3 py-1.5 rounded-lg text-xs font-medium bg-violet-600/20 hover:bg-violet-600/30 border border-violet-500/30 text-violet-200 transition-colors"
               >
-                Try !ask prompt
+                Try !bot prompt
               </button>
               <button
                 type="button"
@@ -282,7 +282,7 @@ export function LiveStudioTab({
           type="text"
           value={messageText}
           onChange={(e) => setMessageText(e.target.value)}
-          placeholder={`Send chat message, !ask <prompt>, !trivia, or @${settings.botName}...`}
+          placeholder={`Send chat message, !bot <prompt>, !trivia, or @${settings.botName}...`}
           className="flex-1 min-w-[200px] bg-[#151722] border border-white/10 rounded-lg px-3.5 py-2 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-violet-500"
         />
         <button

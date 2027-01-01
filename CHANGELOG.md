@@ -6,6 +6,12 @@ All notable changes to **Bruiser AI** are documented in this file.
 
 _No unreleased changes yet._
 
+## [0.5.1] - 2026-12-31
+
+### Changed
+- Renamed the primary AI prompt command from `!ask` to **`!bot`** (while keeping `!ask` working as an alias).
+- Updated default `!about` command text, `!commands` list, dashboard hints, and docs to reference `!bot`.
+
 ## [0.5.0] - 2026-12-31
 
 ### Added

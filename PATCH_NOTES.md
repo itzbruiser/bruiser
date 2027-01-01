@@ -5,6 +5,14 @@ Bruiser AI reads the latest release notes automatically inside the dashboard und
 
 ---
 
+## 0.5.1 - 2026-12-31
+
+### Changed
+- **`!bot` Command:** Renamed the primary chat command from `!ask` to **`!bot <prompt>`** across the bot, `!commands` list, `!about` text, dashboard buttons/placeholders, and documentation.
+- **Backwards Compatibility:** `!ask` continues to work as an alias so existing viewers aren't interrupted.
+
+---
+
 ## 0.5.0 - 2026-12-31
 
 ### Highlights

@@ -171,7 +171,7 @@ class BruiserDatabase {
       insertCmd.run('ping', 'Bruiser AI is locked in and listening, {user}!', 4, now);
       insertCmd.run(
         'about',
-        "I'm Bruiser AI — your live virtual co-host. Tag me, use !ask <prompt>, or jump into !trivia!",
+        "I'm Bruiser AI — your live virtual co-host. Tag me, use !bot <prompt>, or jump into !trivia!",
         10,
         now,
       );

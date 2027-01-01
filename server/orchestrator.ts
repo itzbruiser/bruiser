@@ -286,12 +286,12 @@ export class BruiserOrchestrator {
     const args = rest.join(' ').trim();
     const privileged = this.isPrivileged(viewer.role);
 
-    if (cmd === 'ask') {
+    if (cmd === 'bot' || cmd === 'ask') {
       if (!args) {
         await this.deliverBotMessage({
           platform: msg.platform,
           channel,
-          text: `@${viewer.displayName} Drop a question after !ask — example: !ask what loadout should we run?`,
+          text: `@${viewer.displayName} Drop a question after !bot — example: !bot what loadout should we run?`,
           expression: 'speaking',
           tokens: 0,
           latencyMs: 0,
@@ -405,7 +405,7 @@ export class BruiserOrchestrator {
 
     if (cmd === 'commands') {
       const custom = db.listCommands().filter((c) => c.enabled).map((c) => `!${c.name}`);
-      const builtIn = ['!ask', '!bruiser', '!trivia', '!points', '!leaderboard', '!redeem', '!8ball'];
+      const builtIn = ['!bot', '!bruiser', '!trivia', '!points', '!leaderboard', '!redeem', '!8ball'];
       await this.deliverBotMessage({
         platform: msg.platform,
         channel,
