@@ -173,21 +173,55 @@ function emitAccountsStatus(): void {
   orchestrator.emit({ type: 'accounts:status', accounts: getAccountsStatus() });
 }
 
-// Auto-connect Twitch IRC on boot if OAuth credentials were previously persisted
+// Auto-reconnect to the last connected Twitch / YouTube chat on startup
 void (async () => {
-  const saved = db.getOAuthConnection('twitch');
-  if (saved) {
-    const settings = db.getSettings();
-    const channel = settings.twitchChannel || saved.username;
-    twitchIrc.configure({
-      username: saved.username,
-      accessToken: saved.accessToken,
-      channel,
-    });
+  const settings = db.getSettings();
+
+  // 1. Twitch IRC (authenticated OAuth mode or anonymous read-only justinfan mode)
+  const savedTwitch = db.getOAuthConnection('twitch');
+  const twitchChannel = (settings.twitchChannel || savedTwitch?.username || '')
+    .trim()
+    .replace(/^#/, '')
+    .toLowerCase();
+  const shouldConnectTwitch =
+    Boolean(twitchChannel) &&
+    (settings.twitchAutoConnect === true ||
+      (Boolean(savedTwitch) && settings.twitchAutoConnect !== false));
+
+  if (shouldConnectTwitch) {
+    if (savedTwitch) {
+      twitchIrc.configure({
+        username: savedTwitch.username,
+        accessToken: savedTwitch.accessToken,
+        channel: twitchChannel,
+        readOnly: false,
+      });
+    } else {
+      twitchIrc.configure({
+        channel: twitchChannel,
+        readOnly: true,
+      });
+    }
     try {
       await twitchIrc.connect();
+      console.log(
+        `[AutoConnect] Reconnected to Twitch #${twitchChannel} (${savedTwitch ? 'authenticated' : 'read-only'})`,
+      );
     } catch (err) {
       ircError = err instanceof Error ? err.message : 'Unable to auto-connect Twitch chat';
+      emitAccountsStatus();
+    }
+  }
+
+  // 2. YouTube Live Chat (when previously connected with YouTube OAuth)
+  const savedYouTube = db.getOAuthConnection('youtube');
+  if (savedYouTube && settings.youtubeAutoConnect === true) {
+    try {
+      await youtubeLive.connect((settings.youtubeVideoId || '').trim());
+      console.log('[AutoConnect] Reconnected to YouTube Live Chat');
+    } catch (err) {
+      youtubeChatError = err instanceof Error ? err.message : 'Unable to auto-connect YouTube chat';
+      emitAccountsStatus();
     }
   }
 })();
@@ -302,7 +336,10 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
 
     const currentSettings = db.getSettings();
     const targetChannel = currentSettings.twitchChannel || user.login.toLowerCase();
-    const updatedSettings = db.updateSettings({ twitchChannel: targetChannel });
+    const updatedSettings = db.updateSettings({
+      twitchChannel: targetChannel,
+      twitchAutoConnect: true,
+    });
     orchestrator.emit({ type: 'settings:updated', settings: updatedSettings });
 
     twitchIrc.configure({
@@ -615,9 +652,13 @@ app.post('/api/auth/logout', async (req, res) => {
     res.clearCookie(SESSION_COOKIE_NAME, BASE_COOKIE_OPTIONS);
     await twitchIrc.disconnect();
     db.deleteOAuthConnection('twitch');
+    const updated = db.updateSettings({ twitchAutoConnect: false });
+    orchestrator.emit({ type: 'settings:updated', settings: updated });
   } else if (platform === 'youtube') {
     await youtubeLive.disconnect();
     db.deleteOAuthConnection('youtube');
+    const updated = db.updateSettings({ youtubeAutoConnect: false });
+    orchestrator.emit({ type: 'settings:updated', settings: updated });
   } else if (platform === 'tiktok') {
     db.deleteOAuthConnection('tiktok');
   }
@@ -630,6 +671,8 @@ app.post('/api/twitch/irc', async (req, res) => {
   const { action, channel } = req.body as { action?: 'connect' | 'disconnect'; channel?: string };
   if (action === 'disconnect') {
     await twitchIrc.disconnect();
+    const updated = db.updateSettings({ twitchAutoConnect: false });
+    orchestrator.emit({ type: 'settings:updated', settings: updated });
     res.json(getAccountsStatus());
     return;
   }
@@ -645,7 +688,10 @@ app.post('/api/twitch/irc', async (req, res) => {
     return;
   }
 
-  const updated = db.updateSettings({ twitchChannel: targetChannel });
+  const updated = db.updateSettings({
+    twitchChannel: targetChannel,
+    twitchAutoConnect: true,
+  });
   orchestrator.emit({ type: 'settings:updated', settings: updated });
 
   if (oauth) {
@@ -676,12 +722,17 @@ app.post('/api/youtube/chat', async (req, res) => {
   const { action, videoId } = req.body as { action?: 'connect' | 'disconnect'; videoId?: string };
   if (action === 'disconnect') {
     await youtubeLive.disconnect();
+    const updated = db.updateSettings({ youtubeAutoConnect: false });
+    orchestrator.emit({ type: 'settings:updated', settings: updated });
     res.json(getAccountsStatus());
     return;
   }
 
   const cleanVideoId = (videoId ?? db.getSettings().youtubeVideoId ?? '').trim();
-  const updated = db.updateSettings({ youtubeVideoId: cleanVideoId });
+  const updated = db.updateSettings({
+    youtubeVideoId: cleanVideoId,
+    youtubeAutoConnect: true,
+  });
   orchestrator.emit({ type: 'settings:updated', settings: updated });
 
   try {

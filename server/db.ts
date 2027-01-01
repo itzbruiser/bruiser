@@ -40,7 +40,9 @@ const DEFAULT_SETTINGS: BruiserSettings = {
   blockedWords: '',
   restrictedTopics: 'doxxing, self-harm, hate speech, illegal acts',
   twitchChannel: '',
+  twitchAutoConnect: false,
   youtubeVideoId: '',
+  youtubeAutoConnect: false,
   tiktokHandle: '',
 };
 

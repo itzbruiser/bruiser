@@ -6,6 +6,11 @@ All notable changes to **Bruiser AI** are documented in this file.
 
 _No unreleased changes yet._
 
+## [0.5.2] - 2026-12-31
+
+### Added
+- **Auto-Reconnect Last Chat on Startup:** Remembers the last connected Twitch channel (both OAuth two-way and anonymous read-only mode) and YouTube Live Chat session, automatically reconnecting when Bruiser AI restarts or finishes an in-app upgrade. Clicking **Disconnect** or logging out turns auto-reconnect off for that platform until you connect again.
+
 ## [0.5.1] - 2026-12-31
 
 ### Changed

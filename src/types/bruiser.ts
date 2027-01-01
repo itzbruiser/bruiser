@@ -84,7 +84,9 @@ export interface BruiserSettings {
   blockedWords: string;
   restrictedTopics: string;
   twitchChannel: string;
+  twitchAutoConnect?: boolean;
   youtubeVideoId: string;
+  youtubeAutoConnect?: boolean;
   tiktokHandle: string;
 }
 

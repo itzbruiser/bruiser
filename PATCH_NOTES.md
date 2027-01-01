@@ -5,6 +5,14 @@ Bruiser AI reads the latest release notes automatically inside the dashboard und
 
 ---
 
+## 0.5.2 - 2026-12-31
+
+### Added
+- **Auto-Reconnect Last Chat:** Bruiser AI now remembers the last Twitch channel (both signed-in two-way and read-only mode) and YouTube Live Chat you connected to and automatically reconnects on startup or after an in-app upgrade.
+- **Disconnect Control:** Clicking **Disconnect** or signing out turns auto-reconnect off for that platform until you connect again.
+
+---
+
 ## 0.5.1 - 2026-12-31
 
 ### Changed
