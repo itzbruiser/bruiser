@@ -10,6 +10,9 @@ All notable changes to **Bruiser AI** are documented in this file.
   - Tagged all orchestrator speech dispatches by category (`streamerDirect`, `alerts`, `mentions`, `spontaneous`, `games`, `community`) with busy-chat cooldown throttling (`ttsCooldownSec`) while bypassing cooldown for priority alerts and streamer commands.
   - Added shared `src/components/TtsFilterPanel.tsx`, a 1-click **Read Mode** quick-filter popover button in the **Live Studio** toolbar, and synchronized controls inside **Personality & Voice → Voice, TTS & Mic**.
 
+### Fixed
+- **Windows Installer Release Workflow (`.github/workflows/release.yml`, `installer/BruiserSetup.cs`, `scripts/bruiser-icon.ico`):** Replaced C# 6 dictionary index initializer syntax with C# 5 collection initializer syntax for `.NET Framework v4.0.30319\csc.exe` compatibility, converted `scripts/bruiser-icon.ico` to a multi-resolution 32-bit DIB `.ico` (`16×16`, `32×32`, `48×48`), hardened staging/cleanup and `ISCC.exe` detection, and upgraded all workflow actions to Node.js 24 major versions (`checkout@v7`, `setup-node@v6`, `upload-artifact@v7`, `download-artifact@v8`, `action-gh-release@v3`).
+
 ---
 
 ## [0.6.0] - 2027-01-01

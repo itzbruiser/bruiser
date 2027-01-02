@@ -14,6 +14,9 @@ Bruiser AI reads the latest release notes automatically inside the dashboard und
   - **Everyone (All):** Speaks all enabled co-host output to your chosen playback destination (`Headphones (Studio)`, `Stream (OBS)`, or `Both`).
 - **Busy-Chat Voice Cooldown:** Added an adjustable `0–30s` voice cooldown slider that spaces out spoken chat and game messages during high-traffic moments while letting stream alerts and streamer voice commands play immediately.
 
+### Fixed
+- **Windows `.exe` Release Build (`release.yml`):** Fixed a C# 5 compiler incompatibility in `BruiserSetup.cs` that caused the Windows installer build job to fail on `.NET Framework` `csc.exe`, re-encoded `scripts/bruiser-icon.ico` as a native multi-resolution 32-bit DIB icon (`16×16`, `32×32`, `48×48`), hardened PowerShell staging/Inno Setup lookup, and upgraded GitHub Actions (`checkout`, `setup-node`, `upload-artifact`, `download-artifact`, `action-gh-release`) to Node.js 24 versions to eliminate deprecation warnings.
+
 ---
 
 ## 0.6.0 - 2027-01-01

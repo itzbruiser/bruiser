@@ -20,10 +20,10 @@ jobs:
       version: ${{ steps.meta.outputs.version }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: '22'
 
@@ -96,7 +96,7 @@ jobs:
           '
 
       - name: Upload prebuilt zip artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: bruiser-prebuilt
           path: |
@@ -109,10 +109,10 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: '22'
 
@@ -124,6 +124,8 @@ jobs:
       - name: Stage Windows installer bundle + portable Node 22 runtime
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
+          $ProgressPreference = "SilentlyContinue"
           $stage = "release-exe-stage"
           if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
           New-Item -ItemType Directory -Path $stage | Out-Null
@@ -138,32 +140,51 @@ jobs:
           # Download official Node.js 22 portable runtime for Windows x64
           $nodeVer = "v22.14.0"
           $nodeZip = "node-$nodeVer-win-x64.zip"
+          if (Test-Path $nodeZip) { Remove-Item -Force $nodeZip }
+          if (Test-Path "node-extract") { Remove-Item -Recurse -Force "node-extract" }
           Invoke-WebRequest -Uri "https://nodejs.org/dist/$nodeVer/$nodeZip" -OutFile $nodeZip
           Expand-Archive -Path $nodeZip -DestinationPath "node-extract" -Force
           Move-Item "node-extract\node-$nodeVer-win-x64" (Join-Path $stage "runtime")
+          Remove-Item -Recurse -Force "node-extract", $nodeZip
 
-          # Compile zero-console BruiserAI.exe and BruiserSetup.exe via built-in .NET csc.exe
+          # Compile zero-console BruiserAI.exe and BruiserSetup.exe via built-in .NET csc.exe (C# 5)
           $csc = Join-Path $env:WINDIR "Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          if (-not (Test-Path $csc)) { throw "csc.exe not found at $csc" }
           & $csc /nologo /target:winexe /optimize+ /win32icon:scripts\bruiser-icon.ico /reference:System.Windows.Forms.dll /out:"$stage\BruiserAI.exe" installer\BruiserLauncher.cs
-          if ($LASTEXITCODE -ne 0) { throw "Failed to compile BruiserAI.exe" }
+          if ($LASTEXITCODE -ne 0) { throw "Failed to compile BruiserAI.exe (exit $LASTEXITCODE)" }
           & $csc /nologo /target:winexe /optimize+ /win32icon:scripts\bruiser-icon.ico /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /out:"$stage\BruiserSetup.exe" installer\BruiserSetup.cs
-          if ($LASTEXITCODE -ne 0) { throw "Failed to compile BruiserSetup.exe" }
+          if ($LASTEXITCODE -ne 0) { throw "Failed to compile BruiserSetup.exe (exit $LASTEXITCODE)" }
 
       - name: Compile Inno Setup .exe installer
         shell: pwsh
         env:
           APP_VERSION: ${{ needs.build-prebuilt.outputs.version }}
         run: |
-          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
-          if (-not (Test-Path $iscc)) {
-            choco install innosetup -y --no-progress
+          $ErrorActionPreference = "Stop"
+          $isccCandidates = @(
+            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+            "C:\Program Files\Inno Setup 6\ISCC.exe"
+          )
+          $iscc = $isccCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            $cmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+            if ($cmd) { $iscc = $cmd.Source }
           }
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = $isccCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+            if (-not $iscc) {
+              $cmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+              if ($cmd) { $iscc = $cmd.Source }
+            }
+          }
+          if (-not $iscc) { throw "Inno Setup compiler (ISCC.exe) not found after installation" }
           New-Item -ItemType Directory -Force -Path "release-out" | Out-Null
           & $iscc "/DAppVersion=$env:APP_VERSION" installer\Bruiser-AI-Setup.iss
-          if ($LASTEXITCODE -ne 0) { throw "Inno Setup build failed" }
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup build failed (exit $LASTEXITCODE)" }
 
       - name: Upload Windows .exe installer artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: bruiser-windows-exe
           path: release-out/*.exe
@@ -174,19 +195,19 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Download prebuilt zip artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: bruiser-prebuilt
           path: release-assets
 
       - name: Download Windows .exe installer
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: bruiser-windows-exe
           path: release-assets
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ needs.build-prebuilt.outputs.tag }}
           name: Bruiser AI ${{ needs.build-prebuilt.outputs.tag }}

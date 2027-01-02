@@ -223,11 +223,11 @@ namespace BruiserSetupHelper
             {
                 var updates = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
                 {
-                    ["GEMINI_API_KEY"] = _geminiKeyBox.Text.Trim(),
-                    ["TWITCH_CLIENT_ID"] = _twitchIdBox.Text.Trim(),
-                    ["TWITCH_CLIENT_SECRET"] = _twitchSecretBox.Text.Trim(),
-                    ["YOUTUBE_CLIENT_ID"] = _youtubeIdBox.Text.Trim(),
-                    ["YOUTUBE_CLIENT_SECRET"] = _youtubeSecretBox.Text.Trim()
+                    { "GEMINI_API_KEY", _geminiKeyBox.Text.Trim() },
+                    { "TWITCH_CLIENT_ID", _twitchIdBox.Text.Trim() },
+                    { "TWITCH_CLIENT_SECRET", _twitchSecretBox.Text.Trim() },
+                    { "YOUTUBE_CLIENT_ID", _youtubeIdBox.Text.Trim() },
+                    { "YOUTUBE_CLIENT_SECRET", _youtubeSecretBox.Text.Trim() }
                 };
 
                 if (File.Exists(_envPath))
