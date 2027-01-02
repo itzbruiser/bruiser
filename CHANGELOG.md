@@ -4,65 +4,61 @@ All notable changes to **Bruiser AI** are documented in this file.
 
 ## [Unreleased]
 
-_No unreleased changes yet._
+### Added
+- **Speech Audience & Selective Read Filter (`ttsReadMode`, `ttsReadCategories`, `ttsCooldownSec`):**
+  - Added `evaluateTtsDecision` and `privateStreamerOnly` OBS isolation in `server/utils/logic.ts` so **Streamer Only** mode speaks only alerts and streamer-direct actions privately in the Studio tab and suppresses OBS overlay audio even when `?audio=1` is set.
+  - Tagged all orchestrator speech dispatches by category (`streamerDirect`, `alerts`, `mentions`, `spontaneous`, `games`, `community`) with busy-chat cooldown throttling (`ttsCooldownSec`) while bypassing cooldown for priority alerts and streamer commands.
+  - Added shared `src/components/TtsFilterPanel.tsx`, a 1-click **Read Mode** quick-filter popover button in the **Live Studio** toolbar, and synchronized controls inside **Personality & Voice → Voice, TTS & Mic**.
+
+---
+
+## [0.6.0] - 2027-01-01
+
+### Added
+- **Single-Click Windows `.exe` Installer & Native GUI Setup Helper:**
+  - Added `installer/BruiserLauncher.cs` (zero-console `BruiserAI.exe` launcher prioritizing bundled portable `runtime/node.exe`), `installer/BruiserSetup.cs` (WinForms `BruiserSetup.exe` local `.env` editor with automatic `.env.bak` backup and direct console links), `installer/Bruiser-AI-Setup.iss` (Inno Setup 6 script), and `Configure-Bruiser-AI.bat` + `scripts/configure-gui.ps1` fallback helper.
+  - Updated `.github/workflows/release.yml` to run unit tests and publish BOTH `bruiser-ai-prebuilt.zip` (in-app auto-updater) and `Bruiser-AI-Setup-vX.Y.Z.exe` (self-contained Windows installer with portable Node.js 22).
+  - Added `'runtime'` to `PROTECTED_ROOT_ENTRIES` in `server/updater.ts` so in-app upgrades never disturb the bundled Node runtime.
+- **Clean Segmented Studio Navigation (`SectionSubNav`):**
+  - Added `src/components/SectionSubNav.tsx` and segmented **Personality & Voice** (3 sub-tabs), **Community & Games** (4 sub-tabs), **Safety & Tools** (3 sub-tabs), and **OBS & Overlays** (3 sub-tabs) to eliminate vertical clutter.
+- **Animated High-Resolution Built-In Avatars & Custom Bot Name:**
+  - Generated matched talking frames for `Vanguard`, `Strategist`, and `Phantom` and upgraded `AvatarStage.tsx` with rhythmic mouth animation and expression-reactive motion while preserving exact image detail.
+  - Distinguished **Bruiser AI** (program name) from `settings.botName` (customizable bot name) across chat triggers (`!<botName>`, `@<botName>`, `!bot`), OBS overlays, setup guide, and documentation.
+- **5-Step Beginner Setup Guide & System Check / Backups:**
+  - Expanded `OnboardingWizardModal.tsx` to 5 interactive steps (Bot Name & Avatar, Free AI Key check, Twitch/YouTube console links + copyable Redirect URIs, 1-click OBS overlay install & Scene Pack download, Readiness Checklist).
+  - Added **System Check & Backups** tab in `AppUpdateCard.tsx` backed by `GET /api/diagnostics` and `POST /api/diagnostics/backup`.
+- **OBS Deep Integration, Goal Bars & Visual Automation Builder:**
+  - Added `GET /api/obs/scene-items`, `POST /api/obs/source-visibility`, `POST /api/obs/filter-toggle`, `POST /api/obs/add-overlay-source`, and `GET /api/obs/scene-collection` in `server/platforms/obsBridge.ts` and `server.ts`.
+  - Added `stream_goals` and `automation_rules` SQLite tables, CRUD endpoints (`/api/goals`, `/api/automations`, `/api/automations/:id/test`), auto-increment on Twitch EventSub alerts, draggable OBS Goal Bars widget (`?overlay=goals`), and visual "When X → Do Y" rule editor.
+- **AutoMod, 1-Click Anti-Raid Shield Mode & Twitch Channel Info Push:**
+  - Added AutoMod link/caps/spam filtering (`evaluateAutoMod` in `server/utils/logic.ts`), `!permit @user` 60-second link bypass, `!shield` + `POST /api/moderation/shield` syncing with Twitch Helix Shield Mode, and `!title` / `!game` + **Push to Twitch** (`POST /api/twitch/channel-info`).
+- **Predictions, Giveaways, Zero-Quota Mini-Games, Quotes, Counters & Song Requests:**
+  - Added parimutuel **Predictions** (`!predict`, `!bet`, `/api/predictions/*`), **Chat Giveaways / Raffles** (`!raffle`, `!enter`, `/api/giveaways/*` with sub-luck multiplier), **Slots** (`!slots`), **Roulette** (`!roulette`), **Co-Op Heist** (`!heist`), **Quotes Database** (`!addquote`, `!quote`, `!delquote`, `/api/quotes`), **Live Counters** (`!deaths`, `!wins`, `!deaths+`, voice `"add a death"`/`"add a win"`, `/api/counters`, `?overlay=counters`), and **Song Request Queue** (`!sr`, `!song`, `!queue`, `!skip`, `/api/songs/*`, `?overlay=nowplaying`).
+- **Community Greetings, Raid Shoutouts, Watch-Time Loyalty Ranks, Discord Webhooks & Multistream Relay:**
+  - Added first-time chatter & returning VIP/sub session greetings, automatic Raid Shoutouts + `!so @user` (`POST /api/shoutout`) with Twitch Helix lookup and OBS Shoutout cards, 60-second watch-time tracking & loyalty ranks (`Rookie`–`Mythic`, `!rank`, `!watchtime`), server-side **Discord Webhook** notifications (`server/platforms/discordWebhook.ts`, `/api/discord/*`), and Twitch ↔ YouTube **Multistream Chat Relay**.
+- **Twitch EventSub, 16:9 Visual Overlay Editor, OBS Custom Dock, Free-Tier Vision, Soundboard & Cross-Platform Launchers:**
+  - Consolidated all pre-release capabilities including `server/platforms/twitchEventSub.ts`, `ObsDockView.tsx` (`/?dock=chat`), `analyzeScreenSnapshot()` Vision, 7 Web Audio SFX + custom uploads, Stream Deck `/api/hotkey/:action`, Mod Approval Queue, Stream-End Watcher with taskbar notifications, `StreamRecapModal.tsx`, and macOS/Linux desktop launchers.
+
+### Changed
+- **Persistent Platform Linking & Database Hygiene:** Anchored SQLite (`data/bruiser.db`), `.env`, and `dist/` paths via `APP_ROOT_DIR`; added automatic WAL checkpoints, rolling pre-update backups (`data/backups/`), background OAuth token refresh, debounced settings saves, and automatic chat/usage log retention pruning.
+- **Documentation & GitHub Presentation:** Created comprehensive `/docs/COMPLETE_USER_GUIDE.md`, refreshed `/README.md` with embedded studio screenshots, and updated `/docs/API_REFERENCE.md`, `/docs/ARCHITECTURE.md`, `/docs/OBS_OVERLAYS.md`, and `/docs/OAUTH_AND_PLATFORMS.md`.
+
+### Fixed
+- Fixed initial Live Studio scroll jump, avatar expression preview broadcast, provider model normalization, command prefix consistency, and lazy Gemini SDK initialization.
+
+---
 
 ## [0.5.2] - 2026-12-31
 
 ### Added
-- **Auto-Reconnect Last Chat on Startup:** Remembers the last connected Twitch channel (both OAuth two-way and anonymous read-only mode) and YouTube Live Chat session, automatically reconnecting when Bruiser AI restarts or finishes an in-app upgrade. Clicking **Disconnect** or logging out turns auto-reconnect off for that platform until you connect again.
+- **Auto-Reconnect Last Chat on Startup:** Remembers the last connected Twitch channel and YouTube Live Chat session and automatically reconnects after restarts or in-app upgrades.
 
 ## [0.5.1] - 2026-12-31
 
 ### Changed
-- Renamed the primary AI prompt command from `!ask` to **`!bot`** (while keeping `!ask` working as an alias).
-- Updated default `!about` command text, `!commands` list, dashboard hints, and docs to reference `!bot`.
+- Renamed primary AI prompt command from `!ask` to **`!bot`** (while keeping `!ask` as a backwards-compatible alias).
 
 ## [0.5.0] - 2026-12-31
 
 ### Added
-- **Multi-Provider AI & Keyless Local Fallback**
-  - Added selectable AI providers (`gemini`, keyless local `ollama`, and `openai`-compatible APIs) in `server/ai.ts`, `server.ts` (`GET /api/providers/status`), and `PersonalityVoiceTab.tsx`.
-  - Added browser `window.speechSynthesis` fallback (`tts:speak` WebSocket event) in the dashboard and OBS overlays when Gemini TTS audio is unavailable.
-  - Documented `OLLAMA_BASE_URL` and `OPENAI_API_KEY` in `.env.example`.
-- **One-Click Setup & Windows Background Launcher**
-  - Added automated first-run setup scripts (`scripts/setup.sh` and pure-ASCII `scripts/setup.ps1` with optional `-Start` flag and automatic `Path` refresh).
-  - Added Windows silent background launcher (`Start-Bruiser-AI.bat` / `scripts/start-background.ps1`), shutdown script (`Stop-Bruiser-AI.bat` / `scripts/stop-background.ps1`), and rotating file logger (`scripts/run-with-logs.mjs`, 5 MB max × 2 files in `logs/`).
-- **Multi-Platform Integration**
-  - Twitch IRC WebSocket adapter (`wss://irc-ws.chat.twitch.tv:443`) supporting both instant read-only (`justinfan`) channel listening and full 2-way OAuth 2.0 chat.
-  - YouTube Live Chat adapter with Google OAuth 2.0, token refresh, active broadcast discovery, live chat polling, reply truncation (`195` chars), and instant URL/channel `oembed` linking.
-  - TikTok Login Kit v2 OAuth 2.0 (PKCE `S256`) and instant `@handle` linking.
-- **AI Co-Host & Voice**
-  - Default model set to **`gemma-4-26b-a4b-it`** for maximum free-tier daily quota, with support for `gemini-4-hydrogen`, `gemini-helium`, `gemini-3.5-flash-lite`, Ollama models, and OpenAI models.
-  - 7 personality presets + custom prompt, `[SKIP]` quiet detection, expression tags, and reply deduplication.
-  - Gemini TTS (`gemini-3.8-flash-lite-tts`) with 5 studio voices (`Fenrir`, `Puck`, `Kore`, `Charon`, `Zephyr`) and customizable delivery style.
-  - 3 studio avatar portraits (`Vanguard`, `Strategist`, `Phantom`) with reactive animation states.
-- **Viewer Loyalty, Games & Moderation**
-  - SQLite (`node:sqlite`) persistence for settings, OAuth connections, viewer profiles, memory notes, custom commands, rewards, chat logs, and AI usage telemetry.
-  - Built-in `!ask`, `!trivia`, `!answer`, `!8ball`, `!points`, `!leaderboard`, `!redeem`, `!commands`, `!bruiser`, `!addcmd`, and `!delcmd`.
-- **OBS Studio & Streamlabs Overlays**
-  - Transparent WebSocket-synced browser sources at `/?overlay=all`, `/?overlay=avatar`, `/?overlay=subtitles`, and `/?overlay=events`.
-  - JSON configuration export via `/api/export/bundle`.
-
-### Changed
-- **OBS Overlays Stay 3× Longer & Queue Without Overwriting**
-  - Increased display duration to `19.5s` for replies/alerts (`SUBTITLE_DURATION_MS`, `NOTIFICATION_DURATION_MS`) and `21s` for TTS replies (`TTS_SUBTITLE_DURATION_MS`).
-  - Replaced single-slot subtitle and notification states with stacked cards (up to 3 visible replies and 3 visible alerts) plus a FIFO pending queue (up to 25 items with `+{N} queued` counter) and 8-second duplicate suppression across `avatar:state` + `tts:audio`/`tts:speak`.
-  - Extended orchestrator avatar idle reset timeout dynamically (up to `18s`) to match longer on-screen replies.
-- **Node 26 & Dependency Compatibility**
-  - Converted TypeScript constructor parameter properties in `server/platforms/twitchIrc.ts` and `server/platforms/youtubeLive.ts` to explicit class fields for Node 26 compatibility.
-  - Bumped `esbuild` from `^0.25.0` to `^0.28.0` to align with Vite 8.
-
-### Fixed & Hardened
-- **Gemma Model Compatibility:** Guarded `generation_config.thinking_level` and strict JSON `response_format.schema` in `server/ai.ts` to `model.startsWith('gemini-')` to prevent HTTP 400 errors on `gemma-4-26b-a4b-it`.
-- **Heavy-Chat Stability & Freeze Prevention:**
-  - Added `25s` AI and `20s` TTS request timeouts (`withTimeout`) in `server/ai.ts`.
-  - Added `aiTurnInFlight` single-flight concurrency lock, `pruneMaps()` memory bounds, and single `idleTimer` management in `server/orchestrator.ts`.
-  - Debounced dashboard `refreshViewersAndCommands` (`1500ms`) with in-flight guard, cleaned up `Audio` instances on replacement/unmount, and throttled `speechSynthesis` bursts in `src/App.tsx` and `src/components/ObsOverlayView.tsx`.
-- **Viewer Prompt-Injection & Code-Injection Defense:**
-  - Isolated untrusted chat history, viewer memory, and viewer messages inside `<chat_history>`, `<viewer_memory>`, and `<viewer_message>` blocks with control/invisible character and angle-bracket stripping (`neutralizeUntrustedText`).
-  - Strengthened system instructions to strictly restrict Bruiser to casual livestream chat (no code, scripts, HTML/JS/SQL/shell, URLs, slash/dot/bang commands, or prompt/secret disclosure).
-  - Added pre-flight `isMaliciousOrInjectionPrompt()` filtering in `server/orchestrator.ts` for prompt-override, secret-access, code/SQL/HTML/shell injection, and moderation-command attempts.
-  - Hardened `sanitizeOutgoing()` across all bot delivery paths to strip code fences, invisible/control characters, leading `/` and `.` prefixes, AI-generated URLs, `<script`/`iframe`/event handlers, and sensitive key/env patterns.
-  - Hardened Twitch IRC `sendChatMessage()` to strip control/invisible characters and leading `[/.]+` before sending `PRIVMSG`.
-  - Restricted `/api/youtube/link` `oembed` lookups strictly to official YouTube hostnames (`youtube.com`, `www.youtube.com`, `m.youtube.com`, `youtu.be`) with `http:`/`https:` scheme verification and a `5s` timeout.
-
+- Multi-provider AI (`gemini`, keyless local `ollama`, `openai`), browser speech fallback, in-app GitHub Release updater, Windows background launchers, stacked 3× longer OBS overlays, prompt-injection hardening, and SQLite persistence.

@@ -1,53 +1,57 @@
-# OBS Studio & Streamlabs Desktop Overlay Guide
+# OBS Studio & Streamlabs Overlays Guide (v0.6.0)
 
-Bruiser AI renders dedicated, WebSocket-synchronized browser overlays with a completely transparent background (`obs-transparent`) for **OBS Studio** and **Streamlabs Desktop**.
-
----
-
-## Available Browser-Source URLs
-
-Replace `<HOST>` with your running server URL (e.g., `http://localhost:3000` or your hosted `APP_URL`):
-
-| Source Mode | URL | Use Case |
-| --- | --- | --- |
-| **Full Co-Host Stage** | `<HOST>/?overlay=all` | Single full-screen `1920×1080` layer containing Avatar, Subtitles, and Event Alerts. |
-| **Animated AI Avatar** | `<HOST>/?overlay=avatar` | Bottom-left animated co-host portrait that reacts to `idle`, `thinking`, `speaking`, `hyped`, `sarcastic`, and `alert`. |
-| **Live AI Subtitles** | `<HOST>/?overlay=subtitles` | Lower-third broadcast caption card synced with Gemini responses and TTS speech. |
-| **Viewer Event Alerts** | `<HOST>/?overlay=events` | Top-right slide-in notifications for Trivia winners, Reward redemptions, and Live Challenges. |
+Bruiser AI provides a real-time WebSocket-synchronized overlay system that works identically in **OBS Studio** and **Streamlabs Desktop** — with **1-click installation**, a downloadable **OBS Scene Pack**, and a **16:9 drag-and-drop Stage Editor**.
 
 ---
 
-## Display Timing, Stacking & Queueing
+## Fastest Setup (2 Options)
 
-So viewers never miss replies during busy chat:
+### Option 1 — 1-Click Auto-Add via OBS WebSocket
+1. In OBS Studio, open **Tools → WebSocket Server Settings**, enable the WebSocket server (default port `4455`), and note your password (if set).
+2. In Bruiser AI, open **OBS & Overlays → OBS / Streamlabs Bridge**, enter your port/password, and click **Connect**.
+3. Click **Add Overlay to Current Scene** — Bruiser AI automatically inserts a `1920×1080` Browser Source named **`Bruiser AI Stage`** into your active OBS scene.
 
-- **3× Longer On-Screen Duration:**
-  - Standard replies stay visible for **19.5 seconds** (`SUBTITLE_DURATION_MS = 19500`).
-  - TTS-backed replies stay visible for **21 seconds** (`TTS_SUBTITLE_DURATION_MS = 21000`).
-  - Event alert cards stay visible for **19.5 seconds** (`NOTIFICATION_DURATION_MS = 19500`).
-- **Non-Overwriting Stacks & FIFO Queue:**
-  - Up to **3 replies** and **3 event alerts** stay visible simultaneously.
-  - Extra incoming replies/alerts wait in a FIFO queue (up to **25 pending items** each). The latest subtitle card shows a **`+{N} queued`** badge whenever more replies are waiting.
-- **Duplicate Suppression:** When both `avatar:state` and `tts:audio` / `tts:speak` arrive for the same reply within 8 seconds, the existing card extends its expiry in place instead of appearing twice.
-- **Voice Playback & Fallback:** Plays server-generated Gemini TTS (`tts:audio`) when available and automatically falls back to browser `window.speechSynthesis` (`tts:speak`) when server TTS is unavailable or running keyless local Ollama. Active audio elements are cleaned up safely when replaced or unmounted.
+### Option 2 — Import the Ready-Made OBS Scene Pack
+1. In Bruiser AI, open **OBS & Overlays → 16:9 Stage Editor & URLs** (or Step 4 of the Setup Guide) and click **OBS Scene Pack**.
+2. In OBS Studio, open **Scene Collection → Import**, pick `Bruiser-AI-OBS-Scene-Collection.json`, and switch to the imported collection.
 
 ---
 
-## Step-by-Step Setup in OBS Studio
+## Browser-Source URLs
 
-1. In OBS, open your **Sources** dock and click **+ → Browser**.
-2. Name the source (e.g., `Bruiser AI Overlay`).
-3. Set **URL** to one of the URLs above (or copy it directly from the **OBS Overlays** tab inside the Bruiser AI dashboard).
-4. Recommended dimensions:
-   - **Width:** `1920`
-   - **Height:** `1080`
-5. Optional Audio Routing:
-   - Enable **Control audio via OBS** if you want Bruiser's voice to play through an OBS Browser Source audio track (mute the dashboard browser tab to avoid double audio).
-6. Click **OK**.
-7. In the Bruiser AI dashboard under **OBS Overlays**, click **Test Overlay Alert** to confirm live WebSocket delivery immediately.
+Every URL supports optional overrides:
+- `?layout=<layout-id>` — lock a source to a specific saved layout (e.g., `?overlay=all&layout=just-chatting`)
+- `?audio=1` or `?audio=0` — force audio playback on/off for that specific source
+
+| URL | Recommended Size | Description |
+| :--- | :--- | :--- |
+| `http://localhost:3000/?overlay=all` | `1920×1080` | Full Co-Host Stage: all enabled widgets positioned by your active 16:9 layout |
+| `http://localhost:3000/?overlay=avatar` | `400×400` | Animated Co-Host Avatar only (mouth animation + expression glow) |
+| `http://localhost:3000/?overlay=subtitles` | `900×300` | Broadcast AI subtitle cards only |
+| `http://localhost:3000/?overlay=events` | `600×360` | EventSub alerts, Trivia/Giveaway banners & `!so` Shoutout cards |
+| `http://localhost:3000/?overlay=poll` | `520×380` | Live Chat Poll & Point-Betting Prediction bars |
+| `http://localhost:3000/?overlay=counters` | `420×220` | Real-time Death, Win & custom stream counters |
+| `http://localhost:3000/?overlay=goals` | `480×260` | Follower, Sub, Bits & custom Stream Goal progress bars |
+| `http://localhost:3000/?overlay=nowplaying` | `480×140` | Active viewer Song Request & queue counter |
+| `http://localhost:3000/?dock=chat` | Custom Dock | Vertical OBS / Streamlabs control dock (Chat, Scenes, Clip, Vision, SFX) |
 
 ---
 
-## Exporting Your Studio Configuration
+## Avoiding Double-Audio Echo
 
-In the **OBS Overlays** tab, click **Export Config Bundle** (or request `GET /api/export/bundle`) to download `bruiser-ai-config.json`. This bundle saves your current bot settings, custom commands, viewer rewards, OAuth callback URLs, and overlay URLs without exposing any secret keys or tokens.
+In **Personality & Voice → Voice, TTS & Mic**, choose your **Audio Output Target**:
+- **Studio Only:** Voice and SFX play only inside your browser dashboard.
+- **OBS Overlay Only (Recommended when streaming):** Dashboard stays silent while OBS Browser Source outputs clean voice + SFX audio to your stream mixer.
+- **Both Studio & OBS:** Monitor in both places (mute the OBS source in your headphones if you hear echo).
+
+---
+
+## OBS Bridge Controls & Automations
+
+When connected to OBS WebSocket v5 (`ws://127.0.0.1:4455`) or Streamlabs Desktop Remote Control (`ws://127.0.0.1:59650/api/websocket`), Bruiser AI can:
+- Switch active scenes and toggle recording or save the **OBS Replay Buffer**
+- Toggle visibility of individual sources in the current scene (including **5s Pop** for meme overlays)
+- Toggle source/camera filters on and off
+- Capture an active scene screenshot for free-tier **AI Screen Vision ("Look at Screen")**
+- Run **Auto-Scene Rules** (auto-switch overlay layouts, mute/unmute AI, play SFX, or post chat announcements on scene change)
+- Fire actions from the visual **"When X Happens → Do Y" Automation Builder**

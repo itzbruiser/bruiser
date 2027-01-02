@@ -12,8 +12,12 @@ permissions:
   contents: write
 
 jobs:
-  release:
+  build-prebuilt:
+    name: Build Prebuilt Zip (In-App Auto-Updater)
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -23,7 +27,7 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Resolve release tag
+      - name: Resolve release tag & version
         id: meta
         env:
           INPUT_TAG: ${{ inputs.tag }}
@@ -37,15 +41,18 @@ jobs:
               console.error("Invalid release tag:", tag);
               process.exit(1);
             }
-            fs.appendFileSync(process.env.GITHUB_OUTPUT, `tag=${tag}\n`);
+            const version = tag.replace(/^v/, "");
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `tag=${tag}\nversion=${version}\n`);
             console.log("Publishing release tag:", tag);
           '
 
       - name: Install dependencies
         run: npm install --no-audit --no-fund
 
-      - name: Type-check
-        run: npm run lint
+      - name: Type-check & Unit Tests
+        run: |
+          npm run lint
+          npx tsx --test server/utils/logic.test.ts server/orchestrator.test.ts
 
       - name: Build production bundle
         run: npm run build
@@ -54,16 +61,15 @@ jobs:
         run: |
           rm -rf release-stage bruiser-ai-prebuilt.zip
           mkdir -p release-stage
-          cp -r dist server src scripts docs release-stage/
+          cp -r dist server src scripts docs installer release-stage/
           cp server.ts package.json tsconfig.json vite.config.ts index.html metadata.json .env.example release-stage/
-          cp Start-Bruiser-AI.bat Stop-Bruiser-AI.bat release-stage/
+          cp Install-Bruiser-AI.bat Start-Bruiser-AI.bat Stop-Bruiser-AI.bat Configure-Bruiser-AI.bat Install-Bruiser-AI-macOS.command release-stage/
           cp README.md CHANGELOG.md PATCH_NOTES.md SECURITY.md CONTRIBUTING.md LICENSE release-stage/
           rm -rf release-stage/data release-stage/logs release-stage/.env release-stage/.env.local
           cd release-stage
           zip -r ../bruiser-ai-prebuilt.zip .
 
       - name: Extract release notes from PATCH_NOTES.md
-        id: notes
         env:
           TAG: ${{ steps.meta.outputs.tag }}
         run: |
@@ -89,11 +95,103 @@ jobs:
             fs.writeFileSync("release-notes.md", body || "See PATCH_NOTES.md for details.\n");
           '
 
+      - name: Upload prebuilt zip artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bruiser-prebuilt
+          path: |
+            bruiser-ai-prebuilt.zip
+            release-notes.md
+
+  build-windows-installer:
+    name: Build Single-Click Windows .exe Installer
+    needs: build-prebuilt
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies & build frontend
+        run: |
+          npm install --no-audit --no-fund
+          npm run build
+
+      - name: Stage Windows installer bundle + portable Node 22 runtime
+        shell: pwsh
+        run: |
+          $stage = "release-exe-stage"
+          if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+          New-Item -ItemType Directory -Path $stage | Out-Null
+
+          foreach ($dir in @("dist", "server", "src", "scripts", "docs", "node_modules")) {
+            Copy-Item -Recurse -Force $dir (Join-Path $stage $dir)
+          }
+          foreach ($f in @("server.ts", "package.json", "tsconfig.json", "vite.config.ts", "index.html", "metadata.json", ".env.example", "Start-Bruiser-AI.bat", "Stop-Bruiser-AI.bat", "Configure-Bruiser-AI.bat", "README.md", "PATCH_NOTES.md", "CHANGELOG.md", "LICENSE")) {
+            if (Test-Path $f) { Copy-Item -Force $f (Join-Path $stage $f) }
+          }
+
+          # Download official Node.js 22 portable runtime for Windows x64
+          $nodeVer = "v22.14.0"
+          $nodeZip = "node-$nodeVer-win-x64.zip"
+          Invoke-WebRequest -Uri "https://nodejs.org/dist/$nodeVer/$nodeZip" -OutFile $nodeZip
+          Expand-Archive -Path $nodeZip -DestinationPath "node-extract" -Force
+          Move-Item "node-extract\node-$nodeVer-win-x64" (Join-Path $stage "runtime")
+
+          # Compile zero-console BruiserAI.exe and BruiserSetup.exe via built-in .NET csc.exe
+          $csc = Join-Path $env:WINDIR "Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          & $csc /nologo /target:winexe /optimize+ /win32icon:scripts\bruiser-icon.ico /reference:System.Windows.Forms.dll /out:"$stage\BruiserAI.exe" installer\BruiserLauncher.cs
+          if ($LASTEXITCODE -ne 0) { throw "Failed to compile BruiserAI.exe" }
+          & $csc /nologo /target:winexe /optimize+ /win32icon:scripts\bruiser-icon.ico /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /out:"$stage\BruiserSetup.exe" installer\BruiserSetup.cs
+          if ($LASTEXITCODE -ne 0) { throw "Failed to compile BruiserSetup.exe" }
+
+      - name: Compile Inno Setup .exe installer
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ needs.build-prebuilt.outputs.version }}
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          New-Item -ItemType Directory -Force -Path "release-out" | Out-Null
+          & $iscc "/DAppVersion=$env:APP_VERSION" installer\Bruiser-AI-Setup.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup build failed" }
+
+      - name: Upload Windows .exe installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bruiser-windows-exe
+          path: release-out/*.exe
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-prebuilt, build-windows-installer]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download prebuilt zip artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: bruiser-prebuilt
+          path: release-assets
+
+      - name: Download Windows .exe installer
+        uses: actions/download-artifact@v4
+        with:
+          name: bruiser-windows-exe
+          path: release-assets
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.meta.outputs.tag }}
-          name: Bruiser AI ${{ steps.meta.outputs.tag }}
-          files: bruiser-ai-prebuilt.zip
-          body_path: release-notes.md
+          tag_name: ${{ needs.build-prebuilt.outputs.tag }}
+          name: Bruiser AI ${{ needs.build-prebuilt.outputs.tag }}
+          files: |
+            release-assets/bruiser-ai-prebuilt.zip
+            release-assets/Bruiser-AI-Setup-*.exe
+          body_path: release-assets/release-notes.md
           generate_release_notes: true

@@ -36,6 +36,40 @@ export function extractYouTubeVideoId(input: string): string {
   return trimmed;
 }
 
+export async function refreshYouTubeAccessToken(): Promise<string> {
+  const record = db.getOAuthConnection('youtube');
+  if (!record) throw new Error('YouTube account is not connected.');
+  if (!record.refreshToken) throw new Error('Missing YouTube refresh token; please reconnect.');
+
+  const clientId = process.env['YOUTUBE_CLIENT_ID'] || '';
+  const clientSecret = process.env['YOUTUBE_CLIENT_SECRET'] || '';
+  if (!clientId || !clientSecret) {
+    throw new Error('YOUTUBE_CLIENT_ID and YOUTUBE_CLIENT_SECRET are required to refresh token.');
+  }
+
+  const resp = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      client_id: clientId,
+      client_secret: clientSecret,
+      refresh_token: record.refreshToken,
+      grant_type: 'refresh_token',
+    }),
+  });
+
+  const data = (await resp.json()) as { access_token?: string; error_description?: string };
+  if (!resp.ok || !data.access_token) {
+    throw new Error(data.error_description || 'Failed to refresh YouTube access token.');
+  }
+
+  db.saveOAuthConnection({
+    ...record,
+    accessToken: data.access_token,
+  });
+  return data.access_token;
+}
+
 export class YouTubeLiveAdapter implements PlatformAdapter {
   readonly platform = 'youtube' as const;
   private connected = false;
@@ -54,6 +88,7 @@ export class YouTubeLiveAdapter implements PlatformAdapter {
     liveTitle: string | null,
     error: string | null,
   ) => void;
+  private readonly onStreamEnded?: (title: string | null) => void;
 
   constructor(
     onMessage: (msg: NormalizedChatMessage) => Promise<void>,
@@ -63,9 +98,11 @@ export class YouTubeLiveAdapter implements PlatformAdapter {
       liveTitle: string | null,
       error: string | null,
     ) => void,
+    onStreamEnded?: (title: string | null) => void,
   ) {
     this.onMessage = onMessage;
     this.onStatusChange = onStatusChange;
+    this.onStreamEnded = onStreamEnded;
   }
 
   isConnected(): boolean {
@@ -82,31 +119,7 @@ export class YouTubeLiveAdapter implements PlatformAdapter {
     this.botChannelId = record.userId;
 
     if (!force && record.accessToken) return record.accessToken;
-    if (!record.refreshToken) throw new Error('Missing YouTube refresh token; please reconnect.');
-
-    const clientId = process.env['YOUTUBE_CLIENT_ID'] || '';
-    const clientSecret = process.env['YOUTUBE_CLIENT_SECRET'] || '';
-    const resp = await fetch('https://oauth2.googleapis.com/token', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({
-        client_id: clientId,
-        client_secret: clientSecret,
-        refresh_token: record.refreshToken,
-        grant_type: 'refresh_token',
-      }),
-    });
-
-    const data = (await resp.json()) as { access_token?: string; error_description?: string };
-    if (!resp.ok || !data.access_token) {
-      throw new Error(data.error_description || 'Failed to refresh YouTube access token.');
-    }
-
-    db.saveOAuthConnection({
-      ...record,
-      accessToken: data.access_token,
-    });
-    return data.access_token;
+    return refreshYouTubeAccessToken();
   }
 
   private async youtubeFetch(url: string, init?: RequestInit): Promise<Response> {
@@ -218,7 +231,22 @@ export class YouTubeLiveAdapter implements PlatformAdapter {
       };
 
       if (!resp.ok) {
-        throw new Error(data.error?.message || 'YouTube live chat polling failed.');
+        const msg = data.error?.message || 'YouTube live chat polling failed.';
+        const ended =
+          resp.status === 403 ||
+          resp.status === 404 ||
+          /live chat has ended|no longer live|liveChatEnded/i.test(msg);
+        if (ended && this.connected) {
+          const prevTitle = this.liveTitle;
+          this.connected = false;
+          this.running = false;
+          this.liveChatId = null;
+          this.liveTitle = null;
+          this.onStatusChange(false, null, null, null);
+          this.onStreamEnded?.(prevTitle);
+          return;
+        }
+        throw new Error(msg);
       }
 
       const isInitialPage = !this.nextPageToken;

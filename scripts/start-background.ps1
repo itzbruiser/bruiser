@@ -43,7 +43,16 @@ if (-not (Test-Path (Join-Path $RootDir "node_modules")) -or -not (Test-Path (Jo
     Refresh-SessionPath
 }
 
+$trayScript = Join-Path $RootDir "scripts\tray-companion.ps1"
+
+function Start-TrayCompanion {
+    if (Test-Path $trayScript) {
+        Start-Process -FilePath "powershell.exe" -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -STA -File `"$trayScript`"" -WorkingDirectory $RootDir -WindowStyle Hidden
+    }
+}
+
 if (Test-PortOpen 3000) {
+    Start-TrayCompanion
     Start-Process "http://localhost:3000"
     exit 0
 }
@@ -68,6 +77,7 @@ for ($i = 0; $i -lt 30; $i++) {
 }
 
 if ($ready) {
+    Start-TrayCompanion
     Start-Process "http://localhost:3000"
 } else {
     $logFile = Join-Path $logDir "bruiser.log"

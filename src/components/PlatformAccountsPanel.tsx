@@ -1,19 +1,34 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, Copy, Link2, LogOut, Radio, Unplug } from 'lucide-react';
-import type { BruiserSettings, PlatformAccountsStatus } from '../types/bruiser.ts';
+import {
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  Link2,
+  LogOut,
+  Radio,
+  Sparkles,
+  Unplug,
+} from 'lucide-react';
+import type {
+  BruiserSettings,
+  PlatformAccountsStatus,
+  StreamLiveStatus,
+} from '../types/bruiser.ts';
 
 type ProviderTab = 'twitch' | 'youtube' | 'tiktok';
 
 interface PlatformAccountsPanelProps {
   accounts: PlatformAccountsStatus;
   settings: BruiserSettings;
+  streamStatus?: StreamLiveStatus | null;
   onAccountsChange: (next: PlatformAccountsStatus) => void;
-  onUpdateSettings: (patch: Partial<BruiserSettings>) => Promise<void>;
 }
 
 export function PlatformAccountsPanel({
   accounts,
   settings,
+  streamStatus,
   onAccountsChange,
 }: PlatformAccountsPanelProps) {
   const [selectedTab, setSelectedTab] = useState<ProviderTab>('twitch');
@@ -243,7 +258,7 @@ export function PlatformAccountsPanel({
   const linkedCount = [twitchLinked, youtubeLinked, tiktokLinked].filter(Boolean).length;
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3.5">
       <div className="flex items-center justify-between gap-2">
         <h2 className="text-sm font-semibold text-slate-100">Connected Platforms</h2>
         <span className="font-mono-tabular text-xs text-slate-400">{linkedCount}/3 linked</span>
@@ -282,7 +297,7 @@ export function PlatformAccountsPanel({
                 setSelectedTab(item.id);
                 setError(null);
               }}
-              className={`py-2 px-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap flex flex-col items-center gap-0.5 ${
+              className={`py-1.5 px-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap flex flex-col items-center gap-0.5 ${
                 active ? 'bg-violet-600 text-white' : 'text-slate-400 hover:text-slate-200'
               }`}
             >
@@ -315,7 +330,7 @@ export function PlatformAccountsPanel({
               </label>
               {twitch.ircConnected && (
                 <span className="text-[11px] text-emerald-400 font-medium">
-                  {twitch.ircMode === 'authenticated' ? '2-Way Chat Live' : 'Read-Only Live'}
+                  {twitch.ircMode === 'authenticated' ? '2-Way Live' : 'Read-Only'}
                 </span>
               )}
             </div>
@@ -351,52 +366,80 @@ export function PlatformAccountsPanel({
                 )}
               </button>
             </div>
-            <p className="text-[11px] text-slate-400 leading-relaxed">
-              Reads live Twitch messages immediately. Link Twitch OAuth below to also post replies into chat.
-            </p>
           </div>
 
           {twitch.connected ? (
-            <div className="flex items-center justify-between gap-3 bg-[#151722] border border-white/8 rounded-xl p-3">
-              <div className="min-w-0">
-                <p className="text-sm font-medium text-white truncate">
-                  {twitch.displayName || twitch.username}
-                </p>
-                <p className="text-xs text-slate-400 truncate">@{twitch.username} · OAuth Linked</p>
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-3 bg-[#151722] border border-white/8 rounded-xl p-3">
+                <div className="min-w-0">
+                  <p className="text-sm font-medium text-white truncate">
+                    {twitch.displayName || twitch.username}
+                  </p>
+                  <p className="text-xs text-slate-400 truncate">@{twitch.username} · OAuth Linked</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleDisconnect('twitch')}
+                  className="p-2 text-slate-400 hover:text-rose-300 rounded-lg hover:bg-white/5"
+                  title="Unlink Twitch account"
+                >
+                  <LogOut className="w-4 h-4" />
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => void handleDisconnect('twitch')}
-                className="p-2 text-slate-400 hover:text-rose-300 rounded-lg hover:bg-white/5"
-                title="Unlink Twitch account"
-              >
-                <LogOut className="w-4 h-4" />
-              </button>
+              {streamStatus?.isLive && streamStatus.platform === 'twitch' && (
+                <p className="text-[11px] text-emerald-300 font-medium">
+                  Stream LIVE · {streamStatus.viewerCount} watching
+                  {streamStatus.gameName ? ` · ${streamStatus.gameName}` : ''}
+                </p>
+              )}
+              {twitch.eventSubConnected && (
+                <p className="text-[11px] text-emerald-300 inline-flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>EventSub Live Alerts &amp; stream-end watcher active</span>
+                </p>
+              )}
+              {twitch.eventSubError && !twitch.eventSubConnected && (
+                <p className="text-[11px] text-slate-400 leading-snug">{twitch.eventSubError}</p>
+              )}
             </div>
           ) : (
-            <div className="space-y-2.5 pt-2 border-t border-white/8">
+            <div className="space-y-2 pt-2 border-t border-white/8">
               <button
                 type="button"
                 onClick={() => void handleConnectOAuth('twitch', twitch.oauthConfigured)}
                 disabled={connectingProvider !== null}
-                className="w-full py-2.5 px-4 rounded-xl bg-[#151722] hover:bg-white/10 border border-white/10 text-white text-xs font-semibold whitespace-nowrap inline-flex items-center justify-center gap-2 transition-colors"
+                className="w-full py-2 px-3 rounded-xl bg-[#151722] hover:bg-white/10 border border-white/10 text-white text-xs font-semibold whitespace-nowrap inline-flex items-center justify-center gap-2 transition-colors"
               >
-                <Link2 className="w-4 h-4 text-violet-400" />
+                <Link2 className="w-3.5 h-3.5 text-violet-400" />
                 <span>
                   {connectingProvider === 'twitch'
                     ? 'Waiting for Twitch...'
-                    : 'Link Twitch OAuth (2-Way Chat)'}
+                    : 'Link Twitch OAuth (2-Way & Alerts)'}
                 </span>
               </button>
 
-              {(openGuide === 'twitch' || !twitch.oauthConfigured) && (
+              <button
+                type="button"
+                onClick={() => setOpenGuide((prev) => (prev === 'twitch' ? null : 'twitch'))}
+                className="w-full flex items-center justify-between text-[11px] text-slate-400 hover:text-slate-200 px-1"
+              >
+                <span>
+                  {twitch.oauthConfigured ? 'OAuth redirect URI' : 'OAuth setup guide (.env)'}
+                </span>
+                {openGuide === 'twitch' ? (
+                  <ChevronUp className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                )}
+              </button>
+
+              {openGuide === 'twitch' && (
                 <CallbackBox
                   portalName="Twitch Developer Console"
                   portalUrl="https://dev.twitch.tv/console/apps"
                   path="/auth/callback"
                   secretHint="TWITCH_CLIENT_ID & TWITCH_CLIENT_SECRET"
                   configured={twitch.oauthConfigured}
-                  highlighted={openGuide === 'twitch'}
                   copied={copiedPath === '/auth/callback'}
                   onCopy={() => void handleCopyCallback('/auth/callback')}
                 />
@@ -487,14 +530,14 @@ export function PlatformAccountsPanel({
               </button>
             </div>
           ) : (
-            <div className="space-y-2.5 pt-2 border-t border-white/8">
+            <div className="space-y-2 pt-2 border-t border-white/8">
               <button
                 type="button"
                 onClick={() => void handleConnectOAuth('youtube', youtube.oauthConfigured)}
                 disabled={connectingProvider !== null}
-                className="w-full py-2.5 px-4 rounded-xl bg-[#151722] hover:bg-white/10 border border-white/10 text-white text-xs font-semibold whitespace-nowrap inline-flex items-center justify-center gap-2 transition-colors"
+                className="w-full py-2 px-3 rounded-xl bg-[#151722] hover:bg-white/10 border border-white/10 text-white text-xs font-semibold whitespace-nowrap inline-flex items-center justify-center gap-2 transition-colors"
               >
-                <Link2 className="w-4 h-4 text-blue-400" />
+                <Link2 className="w-3.5 h-3.5 text-blue-400" />
                 <span>
                   {connectingProvider === 'youtube'
                     ? 'Waiting for Google...'
@@ -502,14 +545,28 @@ export function PlatformAccountsPanel({
                 </span>
               </button>
 
-              {(openGuide === 'youtube' || !youtube.oauthConfigured) && (
+              <button
+                type="button"
+                onClick={() => setOpenGuide((prev) => (prev === 'youtube' ? null : 'youtube'))}
+                className="w-full flex items-center justify-between text-[11px] text-slate-400 hover:text-slate-200 px-1"
+              >
+                <span>
+                  {youtube.oauthConfigured ? 'OAuth redirect URI' : 'OAuth setup guide (.env)'}
+                </span>
+                {openGuide === 'youtube' ? (
+                  <ChevronUp className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                )}
+              </button>
+
+              {openGuide === 'youtube' && (
                 <CallbackBox
                   portalName="Google Cloud Console"
                   portalUrl="https://console.cloud.google.com/apis/credentials"
                   path="/auth/callback/youtube"
                   secretHint="YOUTUBE_CLIENT_ID & YOUTUBE_CLIENT_SECRET"
                   configured={youtube.oauthConfigured}
-                  highlighted={openGuide === 'youtube'}
                   copied={copiedPath === '/auth/callback/youtube'}
                   onCopy={() => void handleCopyCallback('/auth/callback/youtube')}
                 />
@@ -575,27 +632,41 @@ export function PlatformAccountsPanel({
               )}
             </div>
           ) : (
-            <div className="space-y-2.5 pt-2 border-t border-white/8">
+            <div className="space-y-2 pt-2 border-t border-white/8">
               <button
                 type="button"
                 onClick={() => void handleConnectOAuth('tiktok', tiktok.oauthConfigured)}
                 disabled={connectingProvider !== null}
-                className="w-full py-2.5 px-4 rounded-xl bg-[#151722] hover:bg-white/10 border border-white/10 text-white text-xs font-semibold whitespace-nowrap inline-flex items-center justify-center gap-2 transition-colors"
+                className="w-full py-2 px-3 rounded-xl bg-[#151722] hover:bg-white/10 border border-white/10 text-white text-xs font-semibold whitespace-nowrap inline-flex items-center justify-center gap-2 transition-colors"
               >
-                <Link2 className="w-4 h-4 text-violet-400" />
+                <Link2 className="w-3.5 h-3.5 text-violet-400" />
                 <span>
                   {connectingProvider === 'tiktok' ? 'Waiting for TikTok...' : 'Link TikTok OAuth'}
                 </span>
               </button>
 
-              {(openGuide === 'tiktok' || !tiktok.oauthConfigured) && (
+              <button
+                type="button"
+                onClick={() => setOpenGuide((prev) => (prev === 'tiktok' ? null : 'tiktok'))}
+                className="w-full flex items-center justify-between text-[11px] text-slate-400 hover:text-slate-200 px-1"
+              >
+                <span>
+                  {tiktok.oauthConfigured ? 'OAuth redirect URI' : 'OAuth setup guide (.env)'}
+                </span>
+                {openGuide === 'tiktok' ? (
+                  <ChevronUp className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                )}
+              </button>
+
+              {openGuide === 'tiktok' && (
                 <CallbackBox
                   portalName="TikTok Developer Portal"
                   portalUrl="https://developers.tiktok.com/apps"
                   path="/auth/callback/tiktok"
                   secretHint="TIKTOK_CLIENT_KEY & TIKTOK_CLIENT_SECRET"
                   configured={tiktok.oauthConfigured}
-                  highlighted={openGuide === 'tiktok'}
                   copied={copiedPath === '/auth/callback/tiktok'}
                   onCopy={() => void handleCopyCallback('/auth/callback/tiktok')}
                 />
@@ -604,6 +675,11 @@ export function PlatformAccountsPanel({
           )}
         </div>
       )}
+
+      <p className="text-[11px] text-slate-500 leading-relaxed pt-1 border-t border-white/6">
+        Linked accounts &amp; OAuth tokens stay saved locally and auto-refresh across restarts and
+        updates. Re-link Twitch once if upgrading for <span className="font-mono-tabular text-slate-400">clips:edit</span>.
+      </p>
 
       {error && <ErrorBox message={error} />}
     </div>
@@ -616,7 +692,6 @@ function CallbackBox({
   path,
   secretHint,
   configured,
-  highlighted,
   copied,
   onCopy,
 }: {
@@ -625,18 +700,13 @@ function CallbackBox({
   path: string;
   secretHint: string;
   configured: boolean;
-  highlighted: boolean;
   copied: boolean;
   onCopy: () => void;
 }) {
   const fullUrl = typeof window !== 'undefined' ? `${window.location.origin}${path}` : path;
 
   return (
-    <div
-      className={`bg-[#151722] border rounded-xl p-3 space-y-2 transition-colors ${
-        highlighted ? 'border-violet-500/50' : 'border-white/8'
-      }`}
-    >
+    <div className="bg-[#151722] border border-violet-500/35 rounded-xl p-3 space-y-2">
       <div className="flex items-center justify-between gap-2">
         <span className="text-xs font-medium text-slate-300">OAuth Redirect URI</span>
         <button
@@ -651,7 +721,7 @@ function CallbackBox({
       <p className="font-mono-tabular text-[11px] text-slate-400 break-all">{fullUrl}</p>
       {!configured && (
         <p className="text-[11px] text-slate-300 leading-relaxed">
-          To enable OAuth sign-in, create an app in{' '}
+          Create an app in{' '}
           <a
             href={portalUrl}
             target="_blank"
@@ -661,8 +731,8 @@ function CallbackBox({
             {portalName}
           </a>
           , add the URI above, and save{' '}
-          <span className="font-mono-tabular text-white">{secretHint}</span> in your{' '}
-          <strong className="text-white">.env</strong> file (or host environment secrets).
+          <span className="font-mono-tabular text-white">{secretHint}</span> in{' '}
+          <strong className="text-white">.env</strong>.
         </p>
       )}
     </div>

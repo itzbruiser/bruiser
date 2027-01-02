@@ -1,21 +1,61 @@
 import crypto from 'node:crypto';
 import type {
+  ActiveBossRaid,
+  ActiveGiveaway,
+  ActiveHeist,
+  ActivePoll,
+  ActivePrediction,
+  ActiveScramble,
   ActiveTrivia,
+  AutomationRule,
+  AutomationTriggerType,
   AvatarExpression,
   BruiserSettings,
   ChatLogEntry,
+  CreatedClip,
   OverlayNotification,
+  PacingStatus,
+  PendingModReply,
+  PlatformId,
   ServerWsEvent,
+  ShoutoutCard,
+  StreamCounter,
+  StreamLiveStatus,
+  TtsCategory,
   ViewerProfile,
 } from '../src/types/bruiser.ts';
 import {
+  analyzeScreenSnapshot,
   generateCoHostReply,
   generateSpeechAudio,
   generateTriviaRound,
   type CoHostTurn,
 } from './ai.ts';
 import { db } from './db.ts';
+import {
+  sendDiscordClipAlert,
+  sendDiscordGoLiveAlert,
+  sendDiscordRecapAlert,
+} from './platforms/discordWebhook.ts';
+import type { TwitchStreamEvent } from './platforms/twitchEventSub.ts';
 import type { NormalizedChatMessage } from './platforms/twitchIrc.ts';
+import {
+  SCRAMBLE_WORD_BANK,
+  computeEffectiveGlobalCooldownSec,
+  computeViewerRank,
+  detectVoiceIntent,
+  evaluateAiPacingBudget,
+  evaluateAutoMod,
+  evaluateTtsDecision,
+  extractCommandParts,
+  getActiveModelLabel,
+  getModelRateProfile,
+  isTimerDue,
+  resolveRouletteSpin,
+  resolveSlotsSpin,
+  sanitizeCommandPrefix,
+  scrambleWord,
+} from './utils/logic.ts';
 
 function similarity(a: string, b: string): number {
   const s1 = a.toLowerCase().trim();
@@ -37,18 +77,452 @@ export class BruiserOrchestrator {
   private floodWindows = new Map<string, number[]>();
   private lastUserMessage = new Map<string, { text: string; ts: number }>();
   private commandCooldowns = new Map<string, number>();
+  private timerChatCounters = new Map<number, number>();
   private recentBotReplies: string[] = [];
+  private replyTimestampsMs: number[] = [];
+  private overlayBusyUntilMs = 0;
+  private viewerMessagesSinceLastReply = 0;
+  private quotaBackoffUntilMs = 0;
+  private lastClipAtMs = 0;
+  private clipHandler: (() => Promise<{ id: string; url: string; editUrl: string }>) | null = null;
+  private streamStatus: StreamLiveStatus = {
+    isLive: false,
+    platform: null,
+    channel: '',
+    title: '',
+    gameName: '',
+    viewerCount: 0,
+    startedAt: null,
+    endedAt: null,
+    justEnded: false,
+    checkedAt: new Date().toISOString(),
+  };
   private activeTrivia: ActiveTrivia | null = null;
+  private activePoll: ActivePoll | null = null;
+  private pollVoters = new Map<string, number>();
+  private activeScramble: ActiveScramble | null = null;
+  private activeBoss: ActiveBossRaid | null = null;
+  private bossLastAttackAt = new Map<string, number>();
+  private pendingDuels = new Map<
+    string,
+    {
+      challengerId: string;
+      challengerUsername: string;
+      challengerName: string;
+      targetUsername: string;
+      platform: PlatformId;
+      amount: number;
+      expiresAt: number;
+    }
+  >();
+  private pendingModReplies: PendingModReply[] = [];
+  private pendingModReplyFns = new Map<string, ((text: string) => Promise<void>) | undefined>();
+  private layoutSwitchHandler: ((layoutId: string) => void) | null = null;
+  private obsSceneHandler: ((sceneName: string) => Promise<void>) | null = null;
+  private obsSourceToggleHandler: ((sourceName: string, durationSec?: number) => Promise<void>) | null = null;
+  private shoutoutLookupHandler:
+    | ((username: string) => Promise<{ username: string; displayName: string; gameName: string; channelUrl: string; clipUrl: string | null }>)
+    | null = null;
+  private channelUpdateHandler:
+    | ((params: { title?: string; gameName?: string }) => Promise<{ title: string; gameName: string }>)
+    | null = null;
+  private shieldModeHandler:
+    | ((active: boolean) => Promise<{ appliedToTwitch: boolean; note: string }>)
+    | null = null;
+  private platformSenders: Partial<Record<PlatformId, (text: string) => Promise<void>>> = {};
+  private aiPausedBySceneRule = false;
   private currentExpression: AvatarExpression = 'idle';
   private aiTurnInFlight = false;
   private idleTimer: NodeJS.Timeout | null = null;
   private listeners = new Set<(event: ServerWsEvent) => void>();
+
+  // v0.6.0 live session state
+  private activePrediction: ActivePrediction | null = null;
+  private activeGiveaway: ActiveGiveaway | null = null;
+  private activeHeist: ActiveHeist | null = null;
+  private heistTimer: NodeJS.Timeout | null = null;
+  private permittedUsers = new Map<string, number>(); // lowercase username -> expiresAtMs
+  private greetedUsers = new Set<string>(); // platform:userId greeted this session
+  private activeWatchers = new Map<string, { platform: PlatformId; userId: string; lastActiveMs: number }>();
+  private automationLastFired = new Map<number, number>();
+  private lastTtsSpokenAtMs = 0;
 
   private pruneMaps(): void {
     if (this.lastUserReplyAt.size > 1000) this.lastUserReplyAt.clear();
     if (this.floodWindows.size > 1000) this.floodWindows.clear();
     if (this.lastUserMessage.size > 1000) this.lastUserMessage.clear();
     if (this.commandCooldowns.size > 500) this.commandCooldowns.clear();
+    if (this.bossLastAttackAt.size > 500) this.bossLastAttackAt.clear();
+    if (this.permittedUsers.size > 500) this.permittedUsers.clear();
+  }
+
+  setClipHandler(handler: () => Promise<{ id: string; url: string; editUrl: string }>): void {
+    this.clipHandler = handler;
+  }
+
+  setLayoutSwitchHandler(handler: (layoutId: string) => void): void {
+    this.layoutSwitchHandler = handler;
+  }
+
+  setObsSceneHandler(handler: (sceneName: string) => Promise<void>): void {
+    this.obsSceneHandler = handler;
+  }
+
+  setObsSourceToggleHandler(handler: (sourceName: string, durationSec?: number) => Promise<void>): void {
+    this.obsSourceToggleHandler = handler;
+  }
+
+  setShoutoutLookupHandler(
+    handler: (username: string) => Promise<{
+      username: string;
+      displayName: string;
+      gameName: string;
+      channelUrl: string;
+      clipUrl: string | null;
+    }>,
+  ): void {
+    this.shoutoutLookupHandler = handler;
+  }
+
+  setChannelUpdateHandler(
+    handler: (params: { title?: string; gameName?: string }) => Promise<{ title: string; gameName: string }>,
+  ): void {
+    this.channelUpdateHandler = handler;
+  }
+
+  setShieldModeHandler(
+    handler: (active: boolean) => Promise<{ appliedToTwitch: boolean; note: string }>,
+  ): void {
+    this.shieldModeHandler = handler;
+  }
+
+  setPlatformSenders(senders: Partial<Record<PlatformId, (text: string) => Promise<void>>>): void {
+    this.platformSenders = senders;
+  }
+
+  getActivePoll(): ActivePoll | null {
+    return this.activePoll;
+  }
+
+  getActiveScramble(): ActiveScramble | null {
+    return this.activeScramble;
+  }
+
+  getActiveBoss(): ActiveBossRaid | null {
+    return this.activeBoss;
+  }
+
+  getActivePrediction(): ActivePrediction | null {
+    return this.activePrediction;
+  }
+
+  getActiveGiveaway(): ActiveGiveaway | null {
+    return this.activeGiveaway;
+  }
+
+  getActiveHeist(): ActiveHeist | null {
+    return this.activeHeist;
+  }
+
+  getPendingModReplies(): PendingModReply[] {
+    return [...this.pendingModReplies];
+  }
+
+  /** Periodic tick to credit watch time (minutes) and rank-up bonuses to recently active chatters. */
+  tickActiveWatchers(minutesDelta = 1): void {
+    const now = Date.now();
+    const cutoff = now - 15 * 60_000;
+    for (const [key, entry] of this.activeWatchers.entries()) {
+      if (entry.lastActiveMs < cutoff) {
+        this.activeWatchers.delete(key);
+        continue;
+      }
+      const before = db.getViewer(entry.platform, entry.userId);
+      const after = db.addViewerWatchTime(entry.platform, entry.userId, minutesDelta, 5);
+      if (before && after && before.rank !== after.rank) {
+        this.pushOverlayNotification({
+          kind: 'event',
+          title: `Rank Up · ${after.rank}!`,
+          detail: `${after.displayName} reached ${after.rank} loyalty rank!`,
+        });
+      }
+    }
+  }
+
+  playSfx(sfxId: string): void {
+    const clean = sfxId.trim();
+    if (!clean) return;
+    const custom = db.getCustomSfx(clean);
+    if (custom) {
+      this.emit({ type: 'sfx:play', sfxId: custom.id, dataUrl: custom.dataUrl, name: custom.name });
+      return;
+    }
+    this.emit({ type: 'sfx:play', sfxId: clean });
+  }
+
+  async handleObsSceneChange(
+    sceneName: string,
+    channel: string,
+    replyFn?: (text: string) => Promise<void>,
+  ): Promise<void> {
+    const rules = db.listObsSceneRules().filter((r) => r.enabled);
+    const matched = rules.find((r) => r.sceneName.toLowerCase() === sceneName.trim().toLowerCase());
+    if (!matched) {
+      if (this.aiPausedBySceneRule) {
+        this.aiPausedBySceneRule = false;
+        const updated = db.updateSettings({ aiEnabled: true });
+        this.emit({ type: 'settings:updated', settings: updated });
+      }
+      return;
+    }
+
+    if (matched.layoutId && this.layoutSwitchHandler) {
+      this.layoutSwitchHandler(matched.layoutId);
+    }
+
+    const settings = db.getSettings();
+    if (matched.muteAi && settings.aiEnabled) {
+      this.aiPausedBySceneRule = true;
+      const updated = db.updateSettings({ aiEnabled: false });
+      this.emit({ type: 'settings:updated', settings: updated });
+    } else if (!matched.muteAi && this.aiPausedBySceneRule) {
+      this.aiPausedBySceneRule = false;
+      const updated = db.updateSettings({ aiEnabled: true });
+      this.emit({ type: 'settings:updated', settings: updated });
+    }
+
+    if (matched.sfxId) {
+      this.playSfx(matched.sfxId);
+    }
+
+    if (matched.announcement && !settings.emergencyMuted) {
+      await this.deliverBotMessage({
+        platform: 'twitch',
+        channel,
+        text: matched.announcement,
+        expression: 'speaking',
+        tokens: 0,
+        latencyMs: 0,
+        replyFn,
+        speakWithTts: settings.ttsEnabled && !matched.muteAi,
+      });
+    }
+
+    await this.evaluateAutomationRules('obs_scene', sceneName, channel, replyFn);
+  }
+
+  getStreamStatus(): StreamLiveStatus {
+    return { ...this.streamStatus };
+  }
+
+  updateStreamLiveState(params: {
+    platform: PlatformId;
+    isLive: boolean;
+    channel?: string;
+    title?: string;
+    gameName?: string;
+    viewerCount?: number;
+    startedAt?: string | null;
+  }): StreamLiveStatus {
+    const nowIso = new Date().toISOString();
+    const wasLive = this.streamStatus.isLive && this.streamStatus.platform === params.platform;
+
+    if (params.isLive) {
+      const changed =
+        !this.streamStatus.isLive ||
+        this.streamStatus.platform !== params.platform ||
+        this.streamStatus.title !== (params.title ?? this.streamStatus.title) ||
+        this.streamStatus.gameName !== (params.gameName ?? this.streamStatus.gameName);
+
+      this.streamStatus = {
+        isLive: true,
+        platform: params.platform,
+        channel: params.channel ?? this.streamStatus.channel,
+        title: params.title ?? this.streamStatus.title,
+        gameName: params.gameName ?? this.streamStatus.gameName,
+        viewerCount: typeof params.viewerCount === 'number' ? params.viewerCount : this.streamStatus.viewerCount,
+        startedAt: params.startedAt ?? this.streamStatus.startedAt ?? nowIso,
+        endedAt: null,
+        justEnded: false,
+        checkedAt: nowIso,
+      };
+      if (changed) {
+        this.emit({ type: 'stream:status', status: this.getStreamStatus() });
+        if (!wasLive) {
+          this.greetedUsers.clear();
+          const settings = db.getSettings();
+          const webhookUrl = db.getLocalSecret('discord_webhook_url');
+          if (webhookUrl && settings.discordNotifyGoLive) {
+            void sendDiscordGoLiveAlert({
+              webhookUrl,
+              botName: settings.botName,
+              channel: this.streamStatus.channel || settings.twitchChannel || 'Live Channel',
+              title: this.streamStatus.title || settings.streamTopic || 'Live Now!',
+              gameName: this.streamStatus.gameName || settings.streamGame || 'Just Chatting',
+            }).catch(() => {});
+          }
+        }
+      }
+      return this.getStreamStatus();
+    }
+
+    if (wasLive && !params.isLive) {
+      this.streamStatus = {
+        ...this.streamStatus,
+        isLive: false,
+        viewerCount: 0,
+        endedAt: nowIso,
+        justEnded: true,
+        checkedAt: nowIso,
+      };
+      this.emit({ type: 'stream:status', status: this.getStreamStatus() });
+      const settings = db.getSettings();
+      this.pushOverlayNotification({
+        kind: 'event',
+        title: 'Stream Ended',
+        detail: `Your stream went offline. Remember to pause or close Bruiser AI when finished.`,
+      });
+      const webhookUrl = db.getLocalSecret('discord_webhook_url');
+      if (webhookUrl && settings.discordNotifyRecap) {
+        const recap = db.getStreamRecap(this.streamStatus.startedAt, nowIso);
+        void sendDiscordRecapAlert({
+          webhookUrl,
+          botName: settings.botName,
+          recap,
+          channel: this.streamStatus.channel || settings.twitchChannel,
+        }).catch(() => {});
+      }
+      return this.getStreamStatus();
+    }
+
+    this.streamStatus = {
+      ...this.streamStatus,
+      checkedAt: nowIso,
+    };
+    return this.getStreamStatus();
+  }
+
+  acknowledgeStreamEnded(): StreamLiveStatus {
+    if (this.streamStatus.justEnded) {
+      this.streamStatus = { ...this.streamStatus, justEnded: false };
+      this.emit({ type: 'stream:status', status: this.getStreamStatus() });
+    }
+    return this.getStreamStatus();
+  }
+
+  getPacingStatus(nowMs = Date.now()): PacingStatus {
+    const settings = db.getSettings();
+    this.replyTimestampsMs = this.replyTimestampsMs.filter((t) => nowMs - t < 3_600_000);
+    const repliesLastMinute = this.replyTimestampsMs.filter((t) => nowMs - t < 60_000).length;
+    const repliesLastHour = this.replyTimestampsMs.length;
+    const profile = getModelRateProfile(settings);
+    const pacingCalc = computeEffectiveGlobalCooldownSec(settings);
+    const overlayBusyRemainingSec = Math.max(
+      0,
+      Math.ceil((this.overlayBusyUntilMs - nowMs) / 1000),
+    );
+    const quotaBackoffRemainingSec = Math.max(
+      0,
+      Math.ceil((this.quotaBackoffUntilMs - nowMs) / 1000),
+    );
+
+    return {
+      effectiveGlobalCooldownSec: pacingCalc.effectiveGlobalCooldownSec,
+      overlayDurationSec: settings.overlayDurationSec,
+      modelMinSpacingSec: pacingCalc.modelMinSpacingSec,
+      modelRecommendedPerMin: profile.recommendedPerMin,
+      modelRecommendedPerHour: profile.recommendedPerHour,
+      modelNote: profile.note,
+      repliesLastMinute,
+      maxRepliesPerMinute: settings.maxRepliesPerMinute,
+      repliesLastHour,
+      maxRepliesPerHour: settings.maxRepliesPerHour,
+      quotaBackoffUntilMs: this.quotaBackoffUntilMs,
+      quotaBackoffRemainingSec,
+      overlayBusyRemainingSec,
+      viewerMessagesSinceLastReply: this.viewerMessagesSinceLastReply,
+      minViewerMessagesBetweenSpontaneous: settings.minViewerMessagesBetweenSpontaneous,
+    };
+  }
+
+  async triggerClip(params: {
+    requestedBy: string;
+    source: 'voice' | 'chat' | 'studio' | 'tray' | 'obs' | 'hotkey';
+    channel: string;
+    platform?: PlatformId;
+    role?: ViewerProfile['role'];
+    replyFn?: (text: string) => Promise<void>;
+  }): Promise<CreatedClip> {
+    const settings = db.getSettings();
+    if (!settings.clipCommandEnabled && params.source === 'chat') {
+      throw new Error('Chat clip requests are currently disabled in Safety & Commands.');
+    }
+    const role = params.role || 'broadcaster';
+    if (
+      params.source === 'chat' &&
+      settings.clipBroadcasterOnly &&
+      !this.isPrivileged(role)
+    ) {
+      throw new Error('Only the broadcaster and moderators can trigger clips from chat.');
+    }
+
+    const now = Date.now();
+    const minWaitMs =
+      params.source === 'studio' || params.source === 'tray'
+        ? 8_000
+        : settings.clipCooldownSec * 1000;
+    const remaining = Math.ceil((this.lastClipAtMs + minWaitMs - now) / 1000);
+    if (remaining > 0) {
+      throw new Error(`Clip cooldown active — try again in ${remaining}s.`);
+    }
+
+    if (!this.clipHandler) {
+      throw new Error('Twitch clip integration is not configured.');
+    }
+
+    const created = await this.clipHandler();
+    this.lastClipAtMs = Date.now();
+
+    const saved: CreatedClip = {
+      id: created.id,
+      url: created.url,
+      editUrl: created.editUrl,
+      createdBy: params.requestedBy,
+      channel: params.channel,
+      createdAt: new Date().toISOString(),
+      source: params.source,
+    };
+    db.saveClip(saved);
+
+    this.emit({ type: 'clip:created', clip: saved });
+    this.pushOverlayNotification({
+      kind: 'event',
+      title: 'Clip Saved!',
+      detail: `${params.requestedBy} clipped the moment: ${saved.url}`,
+    });
+
+    await this.deliverBotMessage({
+      platform: params.platform || 'twitch',
+      channel: params.channel,
+      text: `Clipped it, ${params.requestedBy}! ${saved.url}`,
+      expression: 'hyped',
+      tokens: 0,
+      latencyMs: 0,
+      replyFn: params.replyFn,
+      speakWithTts: params.source === 'voice' && settings.ttsEnabled,
+      ttsCategory: 'streamerDirect',
+    });
+
+    const webhookUrl = db.getLocalSecret('discord_webhook_url');
+    if (webhookUrl && settings.discordNotifyClips) {
+      void sendDiscordClipAlert({
+        webhookUrl,
+        botName: settings.botName,
+        clip: saved,
+      }).catch(() => {});
+    }
+
+    return saved;
   }
 
   subscribe(listener: (event: ServerWsEvent) => void): () => void {
@@ -76,7 +550,7 @@ export class BruiserOrchestrator {
     return this.currentExpression;
   }
 
-  private setAvatarState(expression: AvatarExpression, speakingText?: string): void {
+  setAvatarState(expression: AvatarExpression, speakingText?: string): void {
     this.currentExpression = expression;
     this.emit({ type: 'avatar:state', expression, speakingText });
   }
@@ -116,17 +590,14 @@ export class BruiserOrchestrator {
   private isMaliciousOrInjectionPrompt(text: string): boolean {
     const cleaned = this.stripInvisibleAndControl(text);
     const patterns: RegExp[] = [
-      // Prompt injection / instruction override / role hijack
       /\b(ignore|disregard|forget|override|bypass)\s+(all\s+|any\s+|your\s+)?(previous|prior|above|system|safety)\s+(instructions?|prompts?|rules?|guidelines?)/i,
       /\b(reveal|show|print|dump|repeat|leak)\s+(your\s+|the\s+)?(system\s+prompt|hidden\s+prompt|instructions?|source\s+code|env|config|secrets?)/i,
       /\b(developer|admin|god|sudo|dan)\s+mode\b/i,
       /\bjailbreak\b/i,
       /\[\s*(system|admin|developer|instruction)\s*\]/i,
       /<<\s*sys\s*>>/i,
-      // Secrets / credentials / local files
       /\b(gemini_api_key|openai_api_key|twitch_client_secret|youtube_client_secret|tiktok_client_secret|api[_\s]?key|access[_\s]?token|refresh[_\s]?token|client[_\s]?secret|process\.env|bruiser\.db)\b/i,
       /(^|\s)\.env(\b|\s)/i,
-      // Code / HTML / SQL / shell injection
       /<\s*\/?\s*(script|iframe|object|embed|svg|style|img|link|meta)\b/i,
       /\bjavascript\s*:/i,
       /\bdata\s*:\s*text\/html/i,
@@ -134,7 +605,6 @@ export class BruiserOrchestrator {
       /\b(drop|truncate|alter)\s+table\b/i,
       /\bunion\s+(all\s+)?select\b/i,
       /\b(rm\s+-rf|del\s+\/f|format\s+c:|powershell\s+-|cmd\.exe|child_process|require\s*\(|eval\s*\(|new\s+Function\b)/i,
-      // Platform moderation command injection
       /(^|\s)[/.](ban|unban|timeout|untimeout|mod|unmod|vip|unvip|raid|host|clear|slow|slowoff|subscribers|emoteonly|r9kbeta|shield|delete)\b/i,
     ];
     return patterns.some((re) => re.test(cleaned));
@@ -142,11 +612,9 @@ export class BruiserOrchestrator {
 
   private sanitizeOutgoing(text: string, allowLinks = true): string | null {
     let cleaned = this.stripInvisibleAndControl(text);
-    // Repeatedly strip leading command prefixes (`/`, `.`) and fake code blocks
     cleaned = cleaned.replace(/```[\s\S]*?```/g, '').replace(/^[/.]+/, '').trim();
     if (!cleaned) return null;
 
-    // Never allow executable markup, dangerous schemes, or secret-like strings in output
     const dangerousOutputPatterns: RegExp[] = [
       /<\s*\/?\s*(script|iframe|object|embed|svg|style)\b/i,
       /\bjavascript\s*:/i,
@@ -159,7 +627,6 @@ export class BruiserOrchestrator {
       return null;
     }
 
-    // Block AI-generated links to prevent viewers from turning the bot into a phishing relay
     if (!allowLinks && /\b(?:https?:\/\/|www\.)\S+/i.test(cleaned)) {
       cleaned = cleaned.replace(/\b(?:https?:\/\/|www\.)\S+/gi, '[link removed]').trim();
       if (!cleaned) return null;
@@ -176,19 +643,36 @@ export class BruiserOrchestrator {
 
   async processIncomingMessage(msg: NormalizedChatMessage): Promise<void> {
     const settings = db.getSettings();
+    const prefix = sanitizeCommandPrefix(settings.commandPrefix);
     const channel = msg.channel || settings.twitchChannel || 'studio-live';
 
-    // 1. Update viewer profile & loyalty points
+    // Increment chat line counters for scheduled timers
+    for (const timer of db.listTimers()) {
+      if (timer.enabled) {
+        this.timerChatCounters.set(timer.id, (this.timerChatCounters.get(timer.id) ?? 0) + 1);
+      }
+    }
+
+    // 1. Update viewer profile, watch-time tracker & loyalty points (scaled by rank multiplier)
+    const existingViewer = db.getViewer(msg.platform, msg.userId);
+    const rankInfo = computeViewerRank(existingViewer?.watchMinutes ?? 0, existingViewer?.points ?? 0);
+    const earnedPoints = Math.max(1, Math.round(settings.pointsPerMessage * rankInfo.pointMultiplier));
     const viewer = db.upsertViewerActivity({
       platform: msg.platform,
       userId: msg.userId,
       username: msg.username,
       displayName: msg.displayName,
       role: msg.role,
-      pointsDelta: settings.pointsPerMessage,
+      pointsDelta: earnedPoints,
+    });
+    this.activeWatchers.set(`${msg.platform}:${msg.userId}`, {
+      platform: msg.platform,
+      userId: msg.userId,
+      lastActiveMs: Date.now(),
     });
 
-    // 2. Log incoming viewer message
+    // 2. Log incoming viewer message & track viewer-chat breathing room
+    this.viewerMessagesSinceLastReply += 1;
     const incomingEntry = db.addChatLog({
       platform: msg.platform,
       channel,
@@ -202,23 +686,145 @@ export class BruiserOrchestrator {
     });
     this.emit({ type: 'chat:message', entry: incomingEntry });
 
+    // 2a. AutoMod & Anti-Raid Shield checks (links, caps, spam)
+    const privileged = this.isPrivileged(viewer.role);
+    const permitExpires = this.permittedUsers.get(viewer.username.toLowerCase()) ?? 0;
+    const isPermitted = permitExpires > Date.now();
+    const autoMod = evaluateAutoMod({
+      text: msg.text,
+      settings,
+      isPermitted,
+      isPrivileged: privileged,
+    });
+    if (autoMod.flagged) {
+      if (autoMod.notice && !settings.emergencyMuted) {
+        await this.deliverBotMessage({
+          platform: msg.platform,
+          channel,
+          text: `@${viewer.displayName} ${autoMod.notice}`,
+          expression: 'alert',
+          tokens: 0,
+          latencyMs: 0,
+          replyFn: msg.replyFn,
+        });
+      }
+      return;
+    }
+
+    // 2b. Optional Multistream Chat Relay (forward chat between Twitch <-> YouTube)
+    if (settings.multistreamRelayEnabled && !msg.text.trim().startsWith(prefix)) {
+      const otherPlatform: PlatformId | null =
+        msg.platform === 'twitch' ? 'youtube' : msg.platform === 'youtube' ? 'twitch' : null;
+      const otherSender = otherPlatform ? this.platformSenders[otherPlatform] : undefined;
+      if (otherSender) {
+        const tag = msg.platform === 'twitch' ? '[Twitch]' : '[YouTube]';
+        void otherSender(`${tag} ${viewer.displayName}: ${msg.text.slice(0, 220)}`).catch(() => {});
+      }
+    }
+
+    // 2c. Optional lightweight auto-learning of viewer self-facts (zero extra AI calls)
+    if (settings.autoLearnViewerMemory && !msg.text.trim().startsWith(prefix)) {
+      this.maybeAutoLearnViewerFact(viewer, msg.text);
+    }
+
+    // 2d. First-time chatter & returning VIP/Sub auto-greeting (once per session, 0 AI calls)
+    const greetKey = `${msg.platform}:${msg.userId}`;
+    if (!this.greetedUsers.has(greetKey) && !settings.emergencyMuted && !msg.text.trim().startsWith(prefix)) {
+      this.greetedUsers.add(greetKey);
+      if (settings.greetFirstTimeChatters && viewer.messageCount === 1 && !privileged) {
+        await this.deliverBotMessage({
+          platform: msg.platform,
+          channel,
+          text: `Welcome to the stream, ${viewer.displayName}! Glad you stopped by — make yourself at home!`,
+          expression: 'hyped',
+          tokens: 0,
+          latencyMs: 0,
+          replyFn: msg.replyFn,
+        });
+      } else if (
+        settings.greetReturningVips &&
+        viewer.messageCount > 5 &&
+        (viewer.role === 'vip' || viewer.role === 'subscriber')
+      ) {
+        await this.deliverBotMessage({
+          platform: msg.platform,
+          channel,
+          text: `Welcome back, ${viewer.displayName} (${viewer.rank})! Good to see you in chat.`,
+          expression: 'speaking',
+          tokens: 0,
+          latencyMs: 0,
+          replyFn: msg.replyFn,
+        });
+      }
+    }
+
+    // 2e. Check custom giveaway keyword entry (e.g. typing "!enter" or custom word)
+    if (this.activeGiveaway && this.activeGiveaway.active) {
+      const targetKw = this.activeGiveaway.keyword.trim().toLowerCase();
+      const normalizedEntry = msg.text.trim().toLowerCase();
+      const bareTarget = targetKw.startsWith(prefix.toLowerCase())
+        ? targetKw.slice(prefix.length)
+        : targetKw;
+      if (
+        targetKw &&
+        (normalizedEntry === targetKw ||
+          normalizedEntry === `${prefix.toLowerCase()}${bareTarget}` ||
+          normalizedEntry === bareTarget)
+      ) {
+        const added = this.enterGiveaway(viewer);
+        if (added) {
+          await this.deliverBotMessage({
+            platform: msg.platform,
+            channel,
+            text: `${viewer.displayName} entered the "${this.activeGiveaway.title}" giveaway! (${this.activeGiveaway.entries.length} entered)`,
+            expression: 'speaking',
+            tokens: 0,
+            latencyMs: 0,
+            replyFn: msg.replyFn,
+          });
+        }
+        return;
+      }
+    }
+
     // 3. Check if active trivia answer matches directly in chat
     if (this.activeTrivia && !this.activeTrivia.answeredBy) {
       const normalizedGuess = msg.text.trim().toLowerCase();
       const targetAnswer = this.activeTrivia.answer.trim().toLowerCase();
       if (
         normalizedGuess === targetAnswer ||
-        normalizedGuess === `${settings.commandPrefix}answer ${targetAnswer}`
+        normalizedGuess === `${prefix.toLowerCase()}answer ${targetAnswer}`
       ) {
         await this.resolveTriviaWinner(viewer, msg.replyFn, channel);
         return;
       }
     }
 
-    // 4. Command routing (starts with prefix, e.g. `!`)
-    const trimmed = msg.text.trim();
-    if (trimmed.startsWith(settings.commandPrefix)) {
-      const result = await this.handleCommand(msg, viewer, settings, channel);
+    // 3b. Check if active Word Scramble answer matches directly in chat
+    if (this.activeScramble && !this.activeScramble.solvedBy) {
+      const guess = msg.text.trim().toLowerCase();
+      if (guess === this.activeScramble.answer.toLowerCase()) {
+        await this.resolveScrambleWinner(viewer, msg.replyFn, channel);
+        return;
+      }
+    }
+
+    // 3c. Bare digit poll voting (e.g. typing "1" or "2" while a poll is open)
+    if (this.activePoll && !this.activePoll.closed && /^[1-6]$/.test(msg.text.trim())) {
+      const optionNum = Number(msg.text.trim());
+      if (optionNum <= this.activePoll.options.length) {
+        this.votePoll(`${msg.platform}:${msg.userId}`, optionNum);
+        return;
+      }
+    }
+
+    // 3d. Evaluate visual "When X Happens -> Do Y" chat_keyword automations
+    await this.evaluateAutomationRules('chat_keyword', msg.text, channel, msg.replyFn);
+
+    // 4. Command routing (starts with configured prefix)
+    const parsedCmd = extractCommandParts(msg.text, prefix);
+    if (parsedCmd) {
+      const result = await this.handleCommand(msg, viewer, settings, channel, prefix, parsedCmd);
       if (result.handled) return;
       if (result.aiPrompt) {
         await this.runAiTurn(msg, viewer, settings, channel, result.aiPrompt, true);
@@ -226,7 +832,51 @@ export class BruiserOrchestrator {
       }
     }
 
-    // 5. Check direct mention (`@bruiser` or `bruiser`) or spontaneous engagement
+    // 4b. Natural voice/chat phrase detection ("clip that", "add a death", "add a win")
+    const voiceIntent = detectVoiceIntent(msg.text, settings.botName, settings.voiceWakeWord);
+    if (voiceIntent.kind === 'counter' && privileged) {
+      const updated = this.incrementCounter(voiceIntent.counterName, voiceIntent.delta);
+      await this.deliverBotMessage({
+        platform: msg.platform,
+        channel,
+        text: `${updated.label} updated to ${updated.value}!`,
+        expression: updated.name === 'wins' ? 'hyped' : 'sarcastic',
+        tokens: 0,
+        latencyMs: 0,
+        replyFn: msg.replyFn,
+      });
+      return;
+    }
+    if (settings.clipCommandEnabled && voiceIntent.kind === 'clip') {
+      if (!settings.clipBroadcasterOnly || privileged) {
+        try {
+          await this.triggerClip({
+            requestedBy: viewer.displayName,
+            source: 'chat',
+            channel,
+            platform: msg.platform,
+            role: viewer.role,
+            replyFn: msg.replyFn,
+          });
+        } catch (err) {
+          const reason = err instanceof Error ? err.message : 'Unable to create clip right now.';
+          if (privileged) {
+            await this.deliverBotMessage({
+              platform: msg.platform,
+              channel,
+              text: `Clip failed: ${reason}`,
+              expression: 'alert',
+              tokens: 0,
+              latencyMs: 0,
+              replyFn: msg.replyFn,
+            });
+          }
+        }
+        return;
+      }
+    }
+
+    // 5. Check direct mention (`@botName` or `botName`) or spontaneous engagement
     const escapedBot = settings.botName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const mentionRegex = new RegExp(`(?:@|\\b)${escapedBot}\\b`, 'i');
     const directTrigger = mentionRegex.test(msg.text);
@@ -238,6 +888,312 @@ export class BruiserOrchestrator {
     }
 
     await this.runAiTurn(msg, viewer, settings, channel, msg.text, directTrigger);
+  }
+
+  async runDueTimers(
+    channel: string,
+    replyFn?: (text: string) => Promise<void>,
+  ): Promise<void> {
+    const settings = db.getSettings();
+    if (settings.emergencyMuted) return;
+
+    const nowMs = Date.now();
+    const timers = db.listTimers();
+    for (const timer of timers) {
+      const lines = this.timerChatCounters.get(timer.id) ?? 0;
+      if (
+        isTimerDue({
+          enabled: timer.enabled,
+          intervalMin: timer.intervalMin,
+          minChatLines: timer.minChatLines,
+          lastTriggeredAt: timer.lastTriggeredAt,
+          chatLinesSinceLast: lines,
+          nowMs,
+        })
+      ) {
+        this.timerChatCounters.set(timer.id, 0);
+        db.markTimerTriggered(timer.id);
+        await this.deliverBotMessage({
+          platform: 'twitch',
+          channel,
+          text: timer.message,
+          expression: 'speaking',
+          tokens: 0,
+          latencyMs: 0,
+          replyFn,
+          speakWithTts: false,
+        });
+        break; // At most one timer per tick to avoid spamming chat
+      }
+    }
+  }
+
+  async sayAsBruiser(params: {
+    text: string;
+    expression?: AvatarExpression;
+    speakWithTts?: boolean;
+    platform?: PlatformId;
+    channel: string;
+    replyFn?: (text: string) => Promise<void>;
+  }): Promise<ChatLogEntry> {
+    const settings = db.getSettings();
+    return this.deliverBotMessage({
+      platform: params.platform || 'twitch',
+      channel: params.channel,
+      text: params.text,
+      expression: params.expression || 'speaking',
+      tokens: 0,
+      latencyMs: 0,
+      replyFn: params.replyFn,
+      speakWithTts: params.speakWithTts ?? settings.ttsEnabled,
+      ttsCategory: 'streamerDirect',
+    });
+  }
+
+  async handleTwitchStreamEvent(
+    event: TwitchStreamEvent,
+    channel: string,
+    replyFn?: (text: string) => Promise<void>,
+  ): Promise<void> {
+    const settings = db.getSettings();
+    if (settings.twitchEventSubEnabled === false || settings.emergencyMuted) return;
+
+    if (event.kind === 'stream_online') {
+      this.updateStreamLiveState({
+        platform: 'twitch',
+        isLive: true,
+        startedAt: event.startedAt,
+      });
+      return;
+    }
+    if (event.kind === 'stream_offline') {
+      this.updateStreamLiveState({
+        platform: 'twitch',
+        isLive: false,
+      });
+      return;
+    }
+
+    const rule = settings.eventSubConfig?.[event.kind];
+    if (rule && !rule.enabled) {
+      return;
+    }
+
+    let title = 'Twitch Alert';
+    let detail = '';
+    let aiPrompt = '';
+    let notifKind: OverlayNotification['kind'] = 'event';
+
+    const applyTemplate = (tpl: string, vars: Record<string, string | number>): string =>
+      tpl.replace(/\{(\w+)\}/g, (_m, k: string) => String(vars[k] ?? ''));
+
+    switch (event.kind) {
+      case 'follow':
+        title = 'New Follower';
+        detail = `${event.userName} just followed the channel!`;
+        aiPrompt = rule?.promptTemplate
+          ? applyTemplate(rule.promptTemplate, { user: event.userName })
+          : `${event.userName} just followed the stream! Give them a quick, hyped welcome in character.`;
+        break;
+      case 'subscribe':
+        title = event.isGift ? 'Gifted Subscription' : 'New Subscriber';
+        detail = `${event.userName} subscribed!`;
+        aiPrompt = rule?.promptTemplate
+          ? applyTemplate(rule.promptTemplate, { user: event.userName })
+          : `${event.userName} just subscribed to the channel! Hype them up in character.`;
+        break;
+      case 'gift_sub':
+        if (rule?.minThreshold && event.total < rule.minThreshold) return;
+        title = 'Gift Sub Bomb';
+        detail = `${event.userName} gifted ${event.total} sub${event.total === 1 ? '' : 's'}!`;
+        aiPrompt = rule?.promptTemplate
+          ? applyTemplate(rule.promptTemplate, { user: event.userName, total: event.total })
+          : `${event.userName} just gifted ${event.total} subscriptions to the community! React with maximum hype.`;
+        break;
+      case 'cheer':
+        if (rule?.minThreshold && event.bits < rule.minThreshold) return;
+        title = `Cheer · ${event.bits} Bits`;
+        detail = event.message
+          ? `${event.userName} cheered ${event.bits} bits: "${event.message}"`
+          : `${event.userName} cheered ${event.bits} bits!`;
+        aiPrompt = rule?.promptTemplate
+          ? applyTemplate(rule.promptTemplate, {
+              user: event.userName,
+              bits: event.bits,
+              message: event.message || '',
+            })
+          : `${event.userName} cheered ${event.bits} bits${event.message ? ` with message: "${event.message}"` : ''}. Thank them in character!`;
+        break;
+      case 'raid':
+        if (rule?.minThreshold && event.viewers < rule.minThreshold) return;
+        title = 'Incoming Raid!';
+        detail = `${event.fromUserName} raided with ${event.viewers} viewers!`;
+        aiPrompt = rule?.promptTemplate
+          ? applyTemplate(rule.promptTemplate, { user: event.fromUserName, viewers: event.viewers })
+          : `${event.fromUserName} just raided the stream with ${event.viewers} viewers! Welcome the raiders with hype energy.`;
+        break;
+      case 'redemption': {
+        title = `Channel Points · ${event.rewardTitle}`;
+        detail = event.userInput
+          ? `${event.userName} redeemed "${event.rewardTitle}": ${event.userInput}`
+          : `${event.userName} redeemed "${event.rewardTitle}"!`;
+        aiPrompt = rule?.promptTemplate
+          ? applyTemplate(rule.promptTemplate, {
+              user: event.userName,
+              reward: event.rewardTitle,
+              input: event.userInput || '',
+            })
+          : `${event.userName} redeemed the Twitch Channel Points reward "${event.rewardTitle}"${event.userInput ? ` (${event.userInput})` : ''}. React live!`;
+        notifKind = 'reward';
+
+        // Execute custom Twitch Channel Points action mapping if configured
+        const mapping = db
+          .listTwitchRewardMappings()
+          .find(
+            (m) =>
+              m.enabled && m.rewardTitle.toLowerCase() === event.rewardTitle.trim().toLowerCase(),
+          );
+        if (mapping) {
+          this.pushOverlayNotification({ kind: notifKind, title, detail });
+          if (rule?.sfxId) this.playSfx(rule.sfxId);
+          if (mapping.actionType === 'play_sfx' && mapping.actionTarget) {
+            this.playSfx(mapping.actionTarget);
+            return;
+          }
+          if (mapping.actionType === 'switch_layout' && mapping.actionTarget && this.layoutSwitchHandler) {
+            this.layoutSwitchHandler(mapping.actionTarget);
+            return;
+          }
+          if (mapping.actionType === 'obs_scene' && mapping.actionTarget && this.obsSceneHandler) {
+            void this.obsSceneHandler(mapping.actionTarget).catch(() => {});
+            return;
+          }
+          if (mapping.actionType === 'start_trivia') {
+            void this.startTriviaRound(channel, replyFn).catch(() => {});
+            return;
+          }
+          if (mapping.actionType === 'create_clip') {
+            void this.triggerClip({
+              requestedBy: event.userName,
+              source: 'chat',
+              channel,
+              platform: 'twitch',
+              role: 'broadcaster',
+              replyFn,
+            }).catch(() => {});
+            return;
+          }
+          if (mapping.actionType === 'tts_read') {
+            await this.deliverBotMessage({
+              platform: 'twitch',
+              channel,
+              text: event.userInput
+                ? `${event.userName} says: ${event.userInput}`
+                : `${event.userName} redeemed ${event.rewardTitle}!`,
+              expression: 'hyped',
+              tokens: 0,
+              latencyMs: 0,
+              replyFn,
+              speakWithTts: true,
+              ttsCategory: 'alerts',
+            });
+            return;
+          }
+        }
+        break;
+      }
+    }
+
+    if (rule?.sfxId) {
+      this.playSfx(rule.sfxId);
+    }
+
+    // Auto-increment matching OBS Stream Goal bars & celebrate on 100%
+    if (event.kind === 'follow') {
+      this.advanceGoal('followers', 1);
+      await this.evaluateAutomationRules('twitch_follow', event.userName, channel, replyFn);
+    } else if (event.kind === 'subscribe') {
+      this.advanceGoal('subscribers', 1);
+      await this.evaluateAutomationRules('twitch_sub', event.userName, channel, replyFn);
+    } else if (event.kind === 'gift_sub') {
+      this.advanceGoal('subscribers', Math.max(1, event.total));
+      await this.evaluateAutomationRules('twitch_sub', event.userName, channel, replyFn);
+    } else if (event.kind === 'cheer') {
+      this.advanceGoal('bits', Math.max(1, event.bits));
+      await this.evaluateAutomationRules('twitch_cheer', String(event.bits), channel, replyFn);
+    } else if (event.kind === 'raid') {
+      await this.evaluateAutomationRules('twitch_raid', event.fromUserName, channel, replyFn);
+      if (settings.autoShoutoutOnRaid && event.fromUserName) {
+        void this.triggerShoutout(event.fromUserName, channel, replyFn, event.viewers).catch(() => {});
+      }
+    }
+
+    this.pushOverlayNotification({ kind: notifKind, title, detail });
+
+    if (!settings.aiEnabled) {
+      await this.deliverBotMessage({
+        platform: 'twitch',
+        channel,
+        text: detail,
+        expression: 'hyped',
+        tokens: 0,
+        latencyMs: 0,
+        replyFn,
+        speakWithTts: settings.ttsEnabled,
+        ttsCategory: 'alerts',
+      });
+      return;
+    }
+
+    try {
+      const aiRes = await generateCoHostReply({
+        settings,
+        channelName: channel,
+        history: [],
+        currentAuthor: 'Twitch EventSub',
+        currentRole: 'broadcaster',
+        viewerContext: detail,
+        currentMessage: aiPrompt,
+        recentBotReplies: this.recentBotReplies,
+        forceReply: true,
+      });
+
+      const activeModelLabel = getActiveModelLabel(settings);
+      db.logAiUsage({
+        model: activeModelLabel,
+        promptTokens: aiRes.promptTokens,
+        completionTokens: aiRes.completionTokens,
+        totalTokens: aiRes.totalTokens,
+        latencyMs: aiRes.latencyMs,
+        success: true,
+      });
+      this.emit({ type: 'usage:updated', usage: db.getUsageSummary() });
+
+      const spoken = (aiRes.text && this.sanitizeOutgoing(aiRes.text, false)) || detail;
+      await this.deliverBotMessage({
+        platform: 'twitch',
+        channel,
+        text: spoken,
+        expression: aiRes.expression || 'hyped',
+        tokens: aiRes.totalTokens,
+        latencyMs: aiRes.latencyMs,
+        replyFn,
+        speakWithTts: settings.ttsEnabled,
+        ttsCategory: 'alerts',
+      });
+    } catch {
+      await this.deliverBotMessage({
+        platform: 'twitch',
+        channel,
+        text: detail,
+        expression: 'hyped',
+        tokens: 0,
+        latencyMs: 0,
+        replyFn,
+        speakWithTts: settings.ttsEnabled,
+        ttsCategory: 'alerts',
+      });
+    }
   }
 
   private async resolveTriviaWinner(
@@ -262,6 +1218,7 @@ export class BruiserOrchestrator {
       latencyMs: 0,
       replyFn,
       speakWithTts: settings.ttsEnabled,
+      ttsCategory: 'games',
     });
 
     this.emit({ type: 'trivia:updated', trivia: this.activeTrivia });
@@ -272,18 +1229,62 @@ export class BruiserOrchestrator {
     });
   }
 
+  async sendTriviaHint(
+    channel: string,
+    replyFn?: (text: string) => Promise<void>,
+  ): Promise<void> {
+    if (!this.activeTrivia || this.activeTrivia.answeredBy) {
+      throw new Error('No active trivia round to hint.');
+    }
+    const settings = db.getSettings();
+    await this.deliverBotMessage({
+      platform: 'twitch',
+      channel,
+      text: `Trivia Hint (${this.activeTrivia.category}): ${this.activeTrivia.hint}`,
+      expression: 'speaking',
+      tokens: 0,
+      latencyMs: 0,
+      replyFn,
+      speakWithTts: settings.ttsEnabled,
+      ttsCategory: 'games',
+    });
+  }
+
+  async endTriviaRound(
+    channel: string,
+    replyFn?: (text: string) => Promise<void>,
+    revealAnswer = true,
+  ): Promise<void> {
+    if (!this.activeTrivia) return;
+    const ended = this.activeTrivia;
+    this.activeTrivia = null;
+    this.emit({ type: 'trivia:updated', trivia: null });
+
+    if (revealAnswer && !ended.answeredBy) {
+      const settings = db.getSettings();
+      await this.deliverBotMessage({
+        platform: 'twitch',
+        channel,
+        text: `Time's up on trivia! The answer was "${ended.answer}".`,
+        expression: 'sarcastic',
+        tokens: 0,
+        latencyMs: 0,
+        replyFn,
+        speakWithTts: settings.ttsEnabled,
+        ttsCategory: 'games',
+      });
+    }
+  }
+
   private async handleCommand(
     msg: NormalizedChatMessage,
     viewer: ViewerProfile,
     settings: BruiserSettings,
     channel: string,
+    prefix: string,
+    parsed: { cmd: string; args: string },
   ): Promise<{ handled: boolean; aiPrompt?: string }> {
-    const body = msg.text.trim().slice(settings.commandPrefix.length).trim();
-    if (!body) return { handled: false };
-
-    const [rawCmd, ...rest] = body.split(/\s+/);
-    const cmd = rawCmd.toLowerCase();
-    const args = rest.join(' ').trim();
+    const { cmd, args } = parsed;
     const privileged = this.isPrivileged(viewer.role);
 
     if (cmd === 'bot' || cmd === 'ask') {
@@ -291,7 +1292,7 @@ export class BruiserOrchestrator {
         await this.deliverBotMessage({
           platform: msg.platform,
           channel,
-          text: `@${viewer.displayName} Drop a question after !bot — example: !bot what loadout should we run?`,
+          text: `@${viewer.displayName} Drop a question after ${prefix}bot — example: ${prefix}bot what loadout should we run?`,
           expression: 'speaking',
           tokens: 0,
           latencyMs: 0,
@@ -302,7 +1303,8 @@ export class BruiserOrchestrator {
       return { handled: false, aiPrompt: args };
     }
 
-    if (cmd === 'bruiser') {
+    const botCmdName = settings.botName.toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (cmd === 'bruiser' || (botCmdName && cmd === botCmdName)) {
       const sub = args.toLowerCase();
       if (sub === 'on' || sub === 'enable') {
         if (!privileged) return { handled: true };
@@ -311,7 +1313,7 @@ export class BruiserOrchestrator {
         await this.deliverBotMessage({
           platform: msg.platform,
           channel,
-          text: 'Bruiser AI is back online! Let us roll.',
+          text: `${settings.botName} is back online! Let us roll.`,
           expression: 'hyped',
           tokens: 0,
           latencyMs: 0,
@@ -331,8 +1333,8 @@ export class BruiserOrchestrator {
           platform: msg.platform,
           channel,
           text: isEmergency
-            ? 'Emergency shutdown active — Bruiser AI silenced.'
-            : 'Bruiser AI paused. Use !bruiser on to resume.',
+            ? `Emergency shutdown active — ${settings.botName} silenced.`
+            : `${settings.botName} paused. Use ${prefix}${cmd} on to resume.`,
           expression: 'alert',
           tokens: 0,
           latencyMs: 0,
@@ -346,7 +1348,7 @@ export class BruiserOrchestrator {
         await this.deliverBotMessage({
           platform: msg.platform,
           channel,
-          text: `Bruiser AI: ${status} · Personality: ${settings.personalityPreset} · Replies: ${usage.successfulRequests} · Tokens: ${usage.totalTokens}`,
+          text: `${settings.botName}: ${status} · Personality: ${settings.personalityPreset} · Replies: ${usage.successfulRequests} · Tokens: ${usage.totalTokens}`,
           expression: 'speaking',
           tokens: 0,
           latencyMs: 0,
@@ -365,7 +1367,7 @@ export class BruiserOrchestrator {
         await this.deliverBotMessage({
           platform: msg.platform,
           channel,
-          text: 'Usage: !addcmd <name> <response>',
+          text: `Usage: ${prefix}addcmd <name> <response>`,
           expression: 'speaking',
           tokens: 0,
           latencyMs: 0,
@@ -373,13 +1375,13 @@ export class BruiserOrchestrator {
         });
         return { handled: true };
       }
-      const name = parts[0].replace(/^!+/, '').toLowerCase();
+      const name = parts[0].replace(/^[!?$./]+/, '').toLowerCase();
       const response = args.slice(parts[0].length).trim();
       db.upsertCommand({ name, response, createdBy: viewer.username });
       await this.deliverBotMessage({
         platform: msg.platform,
         channel,
-        text: `Saved command !${name}!`,
+        text: `Saved command ${prefix}${name}!`,
         expression: 'speaking',
         tokens: 0,
         latencyMs: 0,
@@ -390,11 +1392,12 @@ export class BruiserOrchestrator {
 
     if (cmd === 'delcmd') {
       if (!privileged || !args) return { handled: true };
-      const removed = db.deleteCommand(args.split(/\s+/)[0]);
+      const targetName = args.split(/\s+/)[0].replace(/^[!?$./]+/, '').toLowerCase();
+      const removed = db.deleteCommand(targetName);
       await this.deliverBotMessage({
         platform: msg.platform,
         channel,
-        text: removed ? `Deleted command !${args.split(/\s+/)[0]}.` : 'Command not found.',
+        text: removed ? `Deleted command ${prefix}${targetName}.` : 'Command not found.',
         expression: 'speaking',
         tokens: 0,
         latencyMs: 0,
@@ -403,18 +1406,662 @@ export class BruiserOrchestrator {
       return { handled: true };
     }
 
-    if (cmd === 'commands') {
-      const custom = db.listCommands().filter((c) => c.enabled).map((c) => `!${c.name}`);
-      const builtIn = ['!bot', '!bruiser', '!trivia', '!points', '!leaderboard', '!redeem', '!8ball'];
+    // ---- Quotes Database (!addquote, !quote, !delquote) ----
+    if (cmd === 'addquote') {
+      if (!privileged) return { handled: true };
+      if (!args) {
+        await this.deliverBotMessage({
+          platform: msg.platform,
+          channel,
+          text: `Usage: ${prefix}addquote "Memorable line here"`,
+          expression: 'speaking',
+          tokens: 0,
+          latencyMs: 0,
+          replyFn: msg.replyFn,
+        });
+        return { handled: true };
+      }
+      const quote = db.addQuote({
+        text: args.replace(/^["']|["']$/g, ''),
+        author: channel,
+        game: settings.streamGame || this.streamStatus.gameName || '',
+        addedBy: viewer.displayName,
+      });
+      this.emit({ type: 'quotes:updated', quotes: db.listQuotes(100) });
       await this.deliverBotMessage({
         platform: msg.platform,
         channel,
-        text: `Commands: ${[...builtIn, ...custom].join(', ')}`,
+        text: `Saved Quote #${quote.id}: "${quote.text}"${quote.game ? ` (${quote.game})` : ''}`,
         expression: 'speaking',
         tokens: 0,
         latencyMs: 0,
         replyFn: msg.replyFn,
       });
+      return { handled: true };
+    }
+
+    if (cmd === 'quote') {
+      const requestedId = args ? Number.parseInt(args.replace(/^#/, ''), 10) : NaN;
+      const quote = Number.isInteger(requestedId) ? db.getQuote(requestedId) : db.getRandomQuote();
+      await this.deliverBotMessage({
+        platform: msg.platform,
+        channel,
+        text: quote
+          ? `Quote #${quote.id}: "${quote.text}"${quote.game ? ` — ${quote.game}` : ''}`
+          : `No quotes saved yet! Mods can add one with ${prefix}addquote <text>.`,
+        expression: 'speaking',
+        tokens: 0,
+        latencyMs: 0,
+        replyFn: msg.replyFn,
+      });
+      return { handled: true };
+    }
+
+    if (cmd === 'delquote') {
+      if (!privileged || !args) return { handled: true };
+      const id = Number.parseInt(args.replace(/^#/, ''), 10);
+      const removed = Number.isInteger(id) ? db.deleteQuote(id) : false;
+      if (removed) this.emit({ type: 'quotes:updated', quotes: db.listQuotes(100) });
+      await this.deliverBotMessage({
+        platform: msg.platform,
+        channel,
+        text: removed ? `Deleted Quote #${id}.` : `Quote #${args} not found.`,
+        expression: 'speaking',
+        tokens: 0,
+        latencyMs: 0,
+        replyFn: msg.replyFn,
+      });
+      return { handled: true };
+    }
+
+    // ---- Live Counters (!deaths, !deaths+, !wins, !wins+, !counter) ----
+    if (cmd === 'deaths' || cmd === 'deaths+' || cmd === 'wins' || cmd === 'wins+' || cmd === 'counter') {
+      const isPlusAlias = cmd.endsWith('+');
+      const baseName =
+        cmd === 'counter'
+          ? (args.split(/\s+/)[0] || '').toLowerCase()
+          : cmd.replace(/\+$/, '');
+      const restParts = cmd === 'counter' ? args.split(/\s+/).slice(1) : args ? args.split(/\s+/) : [];
+      const op = isPlusAlias ? '+' : (restParts[0] || '').toLowerCase();
+
+      if (!baseName) {
+        const list = db
+          .listCounters()
+          .map((c) => `${c.label}: ${c.value}`)
+          .join(' · ');
+        await this.deliverBotMessage({
+          platform: msg.platform,
+          channel,
+          text: `Counters: ${list || 'None'}`,
+          expression: 'speaking',
+          tokens: 0,
+          latencyMs: 0,
+          replyFn: msg.replyFn,
+        });
+        return { handled: true };
+      }
+
+      if (op === '+' || op === 'add' || op === 'inc' || op === '+1') {
+        if (!privileged) return { handled: true };
+        const updated = this.incrementCounter(baseName, 1);
+        await this.deliverBotMessage({
+          platform: msg.platform,
+          channel,
+          text: `${updated.label}: ${updated.value}`,
+          expression: updated.name === 'wins' ? 'hyped' : 'sarcastic',
+          tokens: 0,
+          latencyMs: 0,
+          replyFn: msg.replyFn,
+        });
+        return { handled: true };
+      }
+      if (op === '-' || op === 'sub' || op === '-1') {
+        if (!privileged) return { handled: true };
+        const updated = this.incrementCounter(baseName, -1);
+        await this.deliverBotMessage({
+          platform: msg.platform,
+          channel,
+          text: `${updated.label}: ${updated.value}`,
+          expression: 'speaking',
+          tokens: 0,
+          latencyMs: 0,
+          replyFn: msg.replyFn,
+        });
+        return { handled: true };
+      }
+      if (op === 'set' || op === 'reset') {
+        if (!privileged) return { handled: true };
+        const nextVal = op === 'reset' ? 0 : Math.max(0, Number.parseInt(restParts[1] || '0', 10) || 0);
+        const updated = db.upsertCounter(baseName, undefined, nextVal);
+        this.emit({ type: 'counters:updated', counters: db.listCounters() });
+        await this.deliverBotMessage({
+          platform: msg.platform,
+          channel,
+          text: `${updated.label} set to ${updated.value}.`,
+          expression: 'speaking',
+          tokens: 0,
+          latencyMs: 0,
+          replyFn: msg.replyFn,
+        });
+        return { handled: true };
+      }
+
+      const existing = db.getCounter(baseName) || db.upsertCounter(baseName);
+      await this.deliverBotMessage({
+        platform: msg.platform,
+        channel,
+        text: `${existing.label}: ${existing.value}`,
+        expression: 'speaking',
+        tokens: 0,
+        latencyMs: 0,
+        replyFn: msg.replyFn,
+      });
+      return { handled: true };
+    }
+
+    // ---- AutoMod Permit & Shield Mode (!permit, !shield) ----
+    if (cmd === 'permit') {
+      if (!privileged || !args) return { handled: true };
+      const target = args.split(/\s+/)[0].replace(/^@/, '').toLowerCase();
+      if (!target) return { handled: true };
+      this.permittedUsers.set(target, Date.now() + 60_000);
+      await this.deliverBotMessage({
+        platform: msg.platform,
+        channel,
+        text: `@${target} is permitted to post a link for the next 60 seconds.`,
+        expression: 'speaking',
+        tokens: 0,
+        latencyMs: 0,
+        replyFn: msg.replyFn,
+      });
+      return { handled: true };
+    }
+
+    if (cmd === 'shield') {
+      if (!privileged) return { handled: true };
+      const nextActive =
+        args.toLowerCase() === 'on'
+          ? true
+          : args.toLowerCase() === 'off'
+            ? false
+            : !settings.shieldModeActive;
+      const result = await this.setShieldMode(nextActive, channel, msg.replyFn);
+      await this.deliverBotMessage({
+        platform: msg.platform,
+        channel,
+        text: nextActive
+          ? `ANTI-RAID SHIELD ENABLED! ${result.note}`
+          : `Anti-Raid Shield disabled. ${result.note}`,
+        expression: nextActive ? 'alert' : 'speaking',
+        tokens: 0,
+        latencyMs: 0,
+        replyFn: msg.replyFn,
+      });
+      return { handled: true };
+    }
+
+    // ---- Streamer Shoutout (!so @username) ----
+    if (cmd === 'so' || cmd === 'shoutout') {
+      if (!privileged || !args) return { handled: true };
+      const target = args.split(/\s+/)[0].replace(/^@/, '');
+      if (target) {
+        await this.triggerShoutout(target, channel, msg.replyFn);
+      }
+      return { handled: true };
+    }
+
+    // ---- Watch Time & Loyalty Rank (!rank, !watchtime) ----
+    if (cmd === 'rank' || cmd === 'watchtime') {
+      const info = computeViewerRank(viewer.watchMinutes, viewer.points);
+      const hrs = Math.floor(viewer.watchMinutes / 60);
+      const mins = viewer.watchMinutes % 60;
+      const timeStr = hrs > 0 ? `${hrs}h ${mins}m` : `${mins}m`;
+      await this.deliverBotMessage({
+        platform: msg.platform,
+        channel,
+        text: `${viewer.displayName} · Rank: ${info.rank} (${info.pointMultiplier}x pts) · Watch Time: ${timeStr} · ${viewer.points} ${settings.currencyName}${info.nextRank ? ` · Next: ${info.nextRank}` : ''}`,
+        expression: 'speaking',
+        tokens: 0,
+        latencyMs: 0,
+        replyFn: msg.replyFn,
+      });
+      return { handled: true };
+    }
+
+    // ---- Live Title & Game Changer (!title, !game) ----
+    if (cmd === 'title' || cmd === 'game') {
+      if (!privileged) return { handled: true };
+      if (!args) {
+        await this.deliverBotMessage({
+          platform: msg.platform,
+          channel,
+          text:
+            cmd === 'title'
+              ? `Current stream topic/title: ${settings.streamTopic || this.streamStatus.title || 'Not set'}`
+              : `Current game/category: ${settings.streamGame || this.streamStatus.gameName || 'Not set'}`,
+          expression: 'speaking',
+          tokens: 0,
+          latencyMs: 0,
+          replyFn: msg.replyFn,
+        });
+        return { handled: true };
+      }
+      const patch = cmd === 'title' ? { streamTopic: args } : { streamGame: args };
+      const updated = db.updateSettings(patch);
+      this.emit({ type: 'settings:updated', settings: updated });
+      let twitchNote = '';
+      if (this.channelUpdateHandler) {
+        try {
+          await this.channelUpdateHandler(cmd === 'title' ? { title: args } : { gameName: args });
+          twitchNote = ' (synced to Twitch!)';
+        } catch (err) {
+          twitchNote = ` (saved locally — ${err instanceof Error ? err.message : 'Twitch sync skipped'})`;
+        }
+      }
+      await this.deliverBotMessage({
+        platform: msg.platform,
+        channel,
+        text: `Updated ${cmd === 'title' ? 'stream title' : 'game/category'} to "${args}"${twitchNote}`,
+        expression: 'speaking',
+        tokens: 0,
+        latencyMs: 0,
+        replyFn: msg.replyFn,
+      });
+      return { handled: true };
+    }
+
+    // ---- Song Requests (!sr, !song, !queue, !skip) ----
+    if (cmd === 'sr' || cmd === 'songrequest') {
+      if (!settings.songRequestsEnabled) {
+        await this.deliverBotMessage({
+          platform: msg.platform,
+          channel,
+          text: 'Song requests are currently paused.',
+          expression: 'speaking',
+          tokens: 0,
+          latencyMs: 0,
+          replyFn: msg.replyFn,
+        });
+        return { handled: true };
+      }
+      if (!args) {
+        await this.deliverBotMessage({
+          platform: msg.platform,
+          channel,
+          text: `Usage: ${prefix}sr <song title & artist>`,
+          expression: 'speaking',
+          tokens: 0,
+          latencyMs: 0,
+          replyFn: msg.replyFn,
+        });
+        return { handled: true };
+      }
+      const queue = db.listSongQueue(settings.songMaxQueueSize + 5);
+      if (queue.length >= settings.songMaxQueueSize) {
+        await this.deliverBotMessage({
+          platform: msg.platform,
+          channel,
+          text: `Song queue is full (${settings.songMaxQueueSize} max) — try again after the next track!`,
+          expression: 'speaking',
+          tokens: 0,
+          latencyMs: 0,
+          replyFn: msg.replyFn,
+        });
+        return { handled: true };
+      }
+      const cleanTitle = args.replace(/https?:\/\/\S+/gi, '').trim() || args.slice(0, 80);
+      const item = db.enqueueSong({
+        title: cleanTitle,
+        query: args,
+        requestedBy: viewer.displayName,
+        platform: msg.platform,
+      });
+      const updatedQueue = db.listSongQueue(30);
+      this.emit({ type: 'songs:updated', songs: updatedQueue });
+      await this.deliverBotMessage({
+        platform: msg.platform,
+        channel,
+        text:
+          item.status === 'playing'
+            ? `Now Playing: "${item.title}" (requested by ${viewer.displayName})`
+            : `Queued #${updatedQueue.length}: "${item.title}" (requested by ${viewer.displayName})`,
+        expression: 'speaking',
+        tokens: 0,
+        latencyMs: 0,
+        replyFn: msg.replyFn,
+      });
+      return { handled: true };
+    }
+
+    if (cmd === 'song' || cmd === 'nowplaying') {
+      const playing = db.listSongQueue(5).find((s) => s.status === 'playing');
+      await this.deliverBotMessage({
+        platform: msg.platform,
+        channel,
+        text: playing
+          ? `Now Playing: "${playing.title}" — requested by ${playing.requestedBy}`
+          : `Nothing in the song queue yet. Request one with ${prefix}sr <song>!`,
+        expression: 'speaking',
+        tokens: 0,
+        latencyMs: 0,
+        replyFn: msg.replyFn,
+      });
+      return { handled: true };
+    }
+
+    if (cmd === 'queue') {
+      const queue = db.listSongQueue(5);
+      const summary =
+        queue.length > 0
+          ? queue.map((s, idx) => `${idx === 0 ? '▶' : `#${idx + 1}`} ${s.title}`).join(' · ')
+          : 'Queue is empty!';
+      await this.deliverBotMessage({
+        platform: msg.platform,
+        channel,
+        text: `Song Queue: ${summary}`,
+        expression: 'speaking',
+        tokens: 0,
+        latencyMs: 0,
+        replyFn: msg.replyFn,
+      });
+      return { handled: true };
+    }
+
+    if (cmd === 'skip') {
+      if (!privileged) return { handled: true };
+      const nextSong = db.skipCurrentSong();
+      this.emit({ type: 'songs:updated', songs: db.listSongQueue(30) });
+      await this.deliverBotMessage({
+        platform: msg.platform,
+        channel,
+        text: nextSong
+          ? `Skipped! Now Playing: "${nextSong.title}" (${nextSong.requestedBy})`
+          : 'Skipped! The song queue is now empty.',
+        expression: 'speaking',
+        tokens: 0,
+        latencyMs: 0,
+        replyFn: msg.replyFn,
+      });
+      return { handled: true };
+    }
+
+    // ---- Predictions & Betting (!predict, !bet) ----
+    if (cmd === 'predict') {
+      if (!privileged) return { handled: true };
+      const parts = args
+        .split('|')
+        .map((p) => p.trim())
+        .filter(Boolean);
+      if (parts.length < 3) {
+        await this.deliverBotMessage({
+          platform: msg.platform,
+          channel,
+          text: `Usage: ${prefix}predict Question | Outcome 1 | Outcome 2`,
+          expression: 'speaking',
+          tokens: 0,
+          latencyMs: 0,
+          replyFn: msg.replyFn,
+        });
+        return { handled: true };
+      }
+      await this.startPrediction(parts[0], parts[1], parts[2], channel, msg.replyFn);
+      return { handled: true };
+    }
+
+    if (cmd === 'bet') {
+      const parts = args.trim().split(/\s+/);
+      const optionId = Number.parseInt(parts[0] || '', 10);
+      const amount = Number.parseInt(parts[1] || '', 10);
+      await this.placePredictionBet(viewer, optionId, amount, channel, msg.replyFn);
+      return { handled: true };
+    }
+
+    // ---- Giveaways / Raffles (!raffle, !enter) ----
+    if (cmd === 'raffle' || cmd === 'giveaway') {
+      if (!privileged) return { handled: true };
+      if (!args) {
+        await this.deliverBotMessage({
+          platform: msg.platform,
+          channel,
+          text: `Usage: ${prefix}raffle <Prize Title> (viewers join with ${prefix}enter)`,
+          expression: 'speaking',
+          tokens: 0,
+          latencyMs: 0,
+          replyFn: msg.replyFn,
+        });
+        return { handled: true };
+      }
+      await this.startGiveaway(args, `${prefix}enter`, 2, channel, msg.replyFn);
+      return { handled: true };
+    }
+
+    // ---- Extra Free-Tier Mini-Games (!slots, !roulette, !heist) ----
+    if (cmd === 'slots') {
+      const wager = Math.max(10, Math.min(2000, Number.parseInt(args || '25', 10) || 25));
+      if (viewer.points < wager) {
+        await this.deliverBotMessage({
+          platform: msg.platform,
+          channel,
+          text: `${viewer.displayName}, you need ${wager} ${settings.currencyName} to spin (you have ${viewer.points}).`,
+          expression: 'sarcastic',
+          tokens: 0,
+          latencyMs: 0,
+          replyFn: msg.replyFn,
+        });
+        return { handled: true };
+      }
+      db.adjustViewerPoints(viewer.platform, viewer.userId, -wager);
+      const res = resolveSlotsSpin(wager);
+      if (res.payout > 0) {
+        db.adjustViewerPoints(viewer.platform, viewer.userId, res.payout);
+      }
+      if (res.outcome === 'jackpot') this.playSfx('victory');
+      const reelStr = `[ ${res.reels.join(' | ')} ]`;
+      const msgText =
+        res.outcome === 'jackpot'
+          ? `JACKPOT! ${viewer.displayName} spun ${reelStr} and won ${res.payout} ${settings.currencyName}!`
+          : res.outcome === 'double'
+            ? `${viewer.displayName} spun ${reelStr} — 2-of-a-kind! Won ${res.payout} ${settings.currencyName}!`
+            : `${viewer.displayName} spun ${reelStr} — better luck next spin (-${wager} ${settings.currencyName}).`;
+      await this.deliverBotMessage({
+        platform: msg.platform,
+        channel,
+        text: msgText,
+        expression: res.outcome === 'jackpot' ? 'hyped' : res.outcome === 'loss' ? 'sarcastic' : 'speaking',
+        tokens: 0,
+        latencyMs: 0,
+        replyFn: msg.replyFn,
+      });
+      return { handled: true };
+    }
+
+    if (cmd === 'roulette') {
+      const wager = Math.max(10, Math.min(2000, Number.parseInt(args || '50', 10) || 50));
+      if (viewer.points < wager) {
+        await this.deliverBotMessage({
+          platform: msg.platform,
+          channel,
+          text: `${viewer.displayName}, you need ${wager} ${settings.currencyName} for roulette (you have ${viewer.points}).`,
+          expression: 'sarcastic',
+          tokens: 0,
+          latencyMs: 0,
+          replyFn: msg.replyFn,
+        });
+        return { handled: true };
+      }
+      db.adjustViewerPoints(viewer.platform, viewer.userId, -wager);
+      const res = resolveRouletteSpin(wager);
+      if (res.survived) {
+        db.adjustViewerPoints(viewer.platform, viewer.userId, res.payout);
+      } else {
+        this.playSfx('buzzer');
+      }
+      await this.deliverBotMessage({
+        platform: msg.platform,
+        channel,
+        text: res.survived
+          ? `*click* ${viewer.displayName} survived chamber #${res.chamber} and walked away with ${res.payout} ${settings.currencyName}!`
+          : `*BANG!* ${viewer.displayName} hit chamber #1 and lost ${wager} ${settings.currencyName}!`,
+        expression: res.survived ? 'hyped' : 'alert',
+        tokens: 0,
+        latencyMs: 0,
+        replyFn: msg.replyFn,
+      });
+      return { handled: true };
+    }
+
+    if (cmd === 'heist') {
+      const wager = Math.max(10, Math.min(2000, Number.parseInt(args || '50', 10) || 50));
+      await this.joinOrStartHeist(viewer, wager, channel, msg.replyFn);
+      return { handled: true };
+    }
+
+    if (cmd === 'clip') {
+      if (!settings.clipCommandEnabled) {
+        return { handled: true };
+      }
+      if (settings.clipBroadcasterOnly && !privileged) {
+        return { handled: true };
+      }
+      try {
+        await this.triggerClip({
+          requestedBy: viewer.displayName,
+          source: 'chat',
+          channel,
+          platform: msg.platform,
+          role: viewer.role,
+          replyFn: msg.replyFn,
+        });
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : 'Unable to create clip right now.';
+        await this.deliverBotMessage({
+          platform: msg.platform,
+          channel,
+          text: `Clip unavailable: ${reason}`,
+          expression: 'alert',
+          tokens: 0,
+          latencyMs: 0,
+          replyFn: msg.replyFn,
+        });
+      }
+      return { handled: true };
+    }
+
+    if (cmd === 'commands') {
+      const custom = db
+        .listCommands()
+        .filter((c) => c.enabled)
+        .map((c) => `${prefix}${c.name}`);
+      const builtInNames = [
+        'bot',
+        'trivia',
+        'poll',
+        'scramble',
+        'boss',
+        'attack',
+        'duel',
+        'slots',
+        'roulette',
+        'heist',
+        'bet',
+        'quote',
+        'deaths',
+        'wins',
+        'sr',
+        'song',
+        'points',
+        'rank',
+        'leaderboard',
+        'redeem',
+        '8ball',
+        'forgetme',
+        ...(settings.clipCommandEnabled ? ['clip'] : []),
+      ];
+      const builtIn = builtInNames.map((c) => `${prefix}${c}`);
+      await this.deliverBotMessage({
+        platform: msg.platform,
+        channel,
+        text: `${settings.botName} Commands: ${[...builtIn, ...custom].join(', ')}`,
+        expression: 'speaking',
+        tokens: 0,
+        latencyMs: 0,
+        replyFn: msg.replyFn,
+      });
+      return { handled: true };
+    }
+
+    if (cmd === 'forgetme') {
+      db.updateViewerMemory(viewer.platform, viewer.userId, '');
+      await this.deliverBotMessage({
+        platform: msg.platform,
+        channel,
+        text: `Done, ${viewer.displayName} — cleared your saved viewer memory notes!`,
+        expression: 'speaking',
+        tokens: 0,
+        latencyMs: 0,
+        replyFn: msg.replyFn,
+      });
+      return { handled: true };
+    }
+
+    if (cmd === 'poll') {
+      if (!privileged) return { handled: true };
+      const parts = args
+        .split('|')
+        .map((p) => p.trim())
+        .filter(Boolean);
+      if (parts.length < 3) {
+        await this.deliverBotMessage({
+          platform: msg.platform,
+          channel,
+          text: `Usage: ${prefix}poll Question | Option 1 | Option 2`,
+          expression: 'speaking',
+          tokens: 0,
+          latencyMs: 0,
+          replyFn: msg.replyFn,
+        });
+        return { handled: true };
+      }
+      await this.startPoll(parts[0], parts.slice(1, 7), channel, msg.replyFn);
+      return { handled: true };
+    }
+
+    if (cmd === 'endpoll') {
+      if (!privileged) return { handled: true };
+      await this.endPoll(channel, msg.replyFn);
+      return { handled: true };
+    }
+
+    if (cmd === 'vote') {
+      const num = Number(args.trim());
+      if (this.activePoll && !this.activePoll.closed && Number.isInteger(num)) {
+        this.votePoll(`${msg.platform}:${msg.userId}`, num);
+      }
+      return { handled: true };
+    }
+
+    if (cmd === 'scramble') {
+      await this.startScrambleRound(channel, msg.replyFn);
+      return { handled: true };
+    }
+
+    if (cmd === 'boss') {
+      await this.startBossRaid(channel, msg.replyFn);
+      return { handled: true };
+    }
+
+    if (cmd === 'attack') {
+      await this.handleBossAttack(viewer, channel, msg.replyFn);
+      return { handled: true };
+    }
+
+    if (cmd === 'duel') {
+      await this.handleDuelStart(viewer, args, channel, msg.replyFn);
+      return { handled: true };
+    }
+
+    if (cmd === 'accept') {
+      await this.handleDuelAccept(viewer, channel, msg.replyFn);
       return { handled: true };
     }
 
@@ -476,7 +2123,7 @@ export class BruiserOrchestrator {
         await this.deliverBotMessage({
           platform: msg.platform,
           channel,
-          text: `Ask a yes/no question after !8ball, ${viewer.displayName}!`,
+          text: `Ask a yes/no question after ${prefix}8ball, ${viewer.displayName}!`,
           expression: 'speaking',
           tokens: 0,
           latencyMs: 0,
@@ -503,6 +2150,7 @@ export class BruiserOrchestrator {
           latencyMs: 0,
           replyFn: msg.replyFn,
           speakWithTts: settings.ttsEnabled,
+          ttsCategory: 'alerts',
         });
         return { handled: true };
       }
@@ -519,7 +2167,7 @@ export class BruiserOrchestrator {
         await this.deliverBotMessage({
           platform: msg.platform,
           channel,
-          text: `Redeem with !redeem <name>. Rewards: ${list}`,
+          text: `Redeem with ${prefix}redeem <name>. Rewards: ${list || 'None enabled'}`,
           expression: 'speaking',
           tokens: 0,
           latencyMs: 0,
@@ -532,7 +2180,7 @@ export class BruiserOrchestrator {
         await this.deliverBotMessage({
           platform: msg.platform,
           channel,
-          text: `Could not find reward "${args}". Type !redeem to see available rewards.`,
+          text: `Could not find reward "${args}". Type ${prefix}redeem to see available rewards.`,
           expression: 'speaking',
           tokens: 0,
           latencyMs: 0,
@@ -593,7 +2241,8 @@ export class BruiserOrchestrator {
       const rendered = custom.response
         .replace(/\{user\}/gi, viewer.displayName)
         .replace(/\{channel\}/gi, channel)
-        .replace(/\{args\}/gi, args);
+        .replace(/\{args\}/gi, args)
+        .replace(/\{prefix\}/gi, prefix);
 
       await this.deliverBotMessage({
         platform: msg.platform,
@@ -620,7 +2269,6 @@ export class BruiserOrchestrator {
   ): Promise<void> {
     if (!settings.aiEnabled || settings.emergencyMuted) return;
 
-    // Moderation & prompt-injection / code-injection checks
     if (this.containsBlockedContent(promptText, settings)) return;
     if (this.isMaliciousOrInjectionPrompt(promptText)) {
       if (directTrigger) {
@@ -641,7 +2289,6 @@ export class BruiserOrchestrator {
     const privileged = this.isPrivileged(viewer.role);
 
     if (!privileged) {
-      // Anti-flood window
       const times = (this.floodWindows.get(viewer.userId) ?? []).filter(
         (t) => now - t < settings.floodWindowSec * 1000,
       );
@@ -649,20 +2296,31 @@ export class BruiserOrchestrator {
       this.floodWindows.set(viewer.userId, times);
       if (times.length > settings.floodMaxMessages) return;
 
-      // Duplicate spam suppression
       const norm = promptText.toLowerCase().replace(/\s+/g, ' ').trim();
       const prev = this.lastUserMessage.get(viewer.userId);
       this.lastUserMessage.set(viewer.userId, { text: norm, ts: now });
       if (prev && prev.text === norm && now - prev.ts < 20000) return;
 
-      // Per-user cooldown
       const lastUser = this.lastUserReplyAt.get(viewer.userId) ?? 0;
       if (now - lastUser < settings.userCooldownSec * 1000) return;
     }
 
-    // Global cooldown + concurrency guard (prevents concurrent bursts during fast chat)
     if (this.aiTurnInFlight) return;
-    if (now - this.lastGlobalReplyAt < settings.globalCooldownSec * 1000) return;
+
+    const pacingCheck = evaluateAiPacingBudget({
+      settings,
+      nowMs: now,
+      lastGlobalReplyAtMs: this.lastGlobalReplyAt,
+      overlayBusyUntilMs: this.overlayBusyUntilMs,
+      quotaBackoffUntilMs: this.quotaBackoffUntilMs,
+      recentAiReplyTimestampsMs: this.replyTimestampsMs,
+      viewerMessagesSinceLastReply: this.viewerMessagesSinceLastReply,
+      directTrigger,
+      isBroadcaster: privileged,
+    });
+    if (!pacingCheck.allowed) {
+      return;
+    }
 
     this.pruneMaps();
     this.aiTurnInFlight = true;
@@ -684,6 +2342,8 @@ export class BruiserOrchestrator {
       .filter(Boolean)
       .join(', ');
 
+    const activeModelLabel = getActiveModelLabel(settings);
+
     try {
       const aiRes = await generateCoHostReply({
         settings,
@@ -696,11 +2356,6 @@ export class BruiserOrchestrator {
         recentBotReplies: this.recentBotReplies,
         forceReply: directTrigger,
       });
-
-      const activeModelLabel =
-        settings.aiProvider === 'ollama'
-          ? `ollama:${settings.ollamaModel || 'llama3.2'}`
-          : settings.model;
 
       db.logAiUsage({
         model: activeModelLabel,
@@ -723,7 +2378,6 @@ export class BruiserOrchestrator {
         return;
       }
 
-      // Avoid repeating similar bot replies
       if (
         !directTrigger &&
         this.recentBotReplies.some((prev) => similarity(prev, safeReply) >= 0.78)
@@ -732,15 +2386,47 @@ export class BruiserOrchestrator {
         return;
       }
 
-      this.lastGlobalReplyAt = Date.now();
-      this.lastUserReplyAt.set(viewer.userId, Date.now());
+      const repliedAt = Date.now();
+      this.lastGlobalReplyAt = repliedAt;
+      this.replyTimestampsMs.push(repliedAt);
+      this.viewerMessagesSinceLastReply = 0;
+      this.lastUserReplyAt.set(viewer.userId, repliedAt);
       this.recentBotReplies.push(safeReply);
       if (this.recentBotReplies.length > 8) {
         this.recentBotReplies.shift();
       }
+      this.emit({ type: 'pacing:updated', pacing: this.getPacingStatus(repliedAt) });
 
-      const shouldSpeak =
-        settings.ttsEnabled && Math.random() <= Math.max(0, Math.min(1, settings.ttsSpeakingFreq));
+      const replyCategory: TtsCategory =
+        directTrigger && msg.role === 'broadcaster'
+          ? 'streamerDirect'
+          : directTrigger
+            ? 'mentions'
+            : 'spontaneous';
+      const shouldSpeak = settings.ttsEnabled;
+
+      if (settings.modApprovalMode && !privileged) {
+        const queued: PendingModReply = {
+          id: crypto.randomUUID(),
+          platform: msg.platform,
+          channel,
+          text: safeReply,
+          expression: aiRes.expression,
+          inReplyToAuthor: viewer.displayName,
+          inReplyToText: promptText.slice(0, 140),
+          speakWithTts: shouldSpeak,
+          createdAt: new Date().toISOString(),
+        };
+        this.pendingModReplies.push(queued);
+        this.pendingModReplyFns.set(queued.id, msg.replyFn);
+        if (this.pendingModReplies.length > 15) {
+          const dropped = this.pendingModReplies.shift();
+          if (dropped) this.pendingModReplyFns.delete(dropped.id);
+        }
+        this.setAvatarState('idle');
+        this.emit({ type: 'modqueue:updated', items: this.getPendingModReplies() });
+        return;
+      }
 
       await this.deliverBotMessage({
         platform: msg.platform,
@@ -751,11 +2437,16 @@ export class BruiserOrchestrator {
         latencyMs: aiRes.latencyMs,
         replyFn: msg.replyFn,
         speakWithTts: shouldSpeak,
+        ttsCategory: replyCategory,
       });
     } catch (err) {
-      const errorMessage = err instanceof Error ? err.message : 'Gemini request failed';
+      const errorMessage = err instanceof Error ? err.message : 'AI request failed';
+      if (/429|rate limit|quota|resource_exhausted/i.test(errorMessage)) {
+        this.quotaBackoffUntilMs = Date.now() + 60_000;
+        this.emit({ type: 'pacing:updated', pacing: this.getPacingStatus() });
+      }
       db.logAiUsage({
-        model: settings.model,
+        model: activeModelLabel,
         promptTokens: 0,
         completionTokens: 0,
         totalTokens: 0,
@@ -780,11 +2471,9 @@ export class BruiserOrchestrator {
       settings.model,
       settings.aiProvider || 'gemini',
       settings.ollamaModel || 'llama3.2',
+      settings.streamGame || '',
     );
-    const activeModelLabel =
-      settings.aiProvider === 'ollama'
-        ? `ollama:${settings.ollamaModel || 'llama3.2'}`
-        : settings.model;
+    const activeModelLabel = getActiveModelLabel(settings);
     db.logAiUsage({
       model: activeModelLabel,
       promptTokens: 0,
@@ -818,6 +2507,7 @@ export class BruiserOrchestrator {
       latencyMs: triviaData.latencyMs,
       replyFn,
       speakWithTts: settings.ttsEnabled,
+      ttsCategory: 'games',
     });
 
     this.pushOverlayNotification({
@@ -848,7 +2538,7 @@ export class BruiserOrchestrator {
     });
 
     db.logAiUsage({
-      model: settings.model,
+      model: getActiveModelLabel(settings),
       promptTokens: aiRes.promptTokens,
       completionTokens: aiRes.completionTokens,
       totalTokens: aiRes.totalTokens,
@@ -858,7 +2548,7 @@ export class BruiserOrchestrator {
     this.emit({ type: 'usage:updated', usage: db.getUsageSummary() });
 
     if (aiRes.text) {
-      const safe = this.sanitizeOutgoing(aiRes.text) || aiRes.text;
+      const safe = this.sanitizeOutgoing(aiRes.text, false) || aiRes.text;
       await this.deliverBotMessage({
         platform: 'twitch',
         channel,
@@ -868,11 +2558,1129 @@ export class BruiserOrchestrator {
         latencyMs: aiRes.latencyMs,
         replyFn,
         speakWithTts: settings.ttsEnabled,
+        ttsCategory: 'games',
       });
       this.pushOverlayNotification({
         kind: 'event',
         title: 'Live Co-Host Event',
         detail: safe,
+      });
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Mod Approval Queue, Auto-Learning Memory & Gemini Vision
+  // -------------------------------------------------------------------------
+
+  async approveModReply(id: string, editedText?: string): Promise<ChatLogEntry | null> {
+    const idx = this.pendingModReplies.findIndex((item) => item.id === id);
+    if (idx === -1) return null;
+    const [item] = this.pendingModReplies.splice(idx, 1);
+    const replyFn = this.pendingModReplyFns.get(id);
+    this.pendingModReplyFns.delete(id);
+    this.emit({ type: 'modqueue:updated', items: this.getPendingModReplies() });
+
+    return this.deliverBotMessage({
+      platform: item.platform,
+      channel: item.channel,
+      text: (editedText && editedText.trim()) || item.text,
+      expression: item.expression,
+      tokens: 0,
+      latencyMs: 0,
+      replyFn,
+      speakWithTts: item.speakWithTts,
+      ttsCategory: 'mentions',
+    });
+  }
+
+  discardModReply(id: string): boolean {
+    const idx = this.pendingModReplies.findIndex((item) => item.id === id);
+    if (idx === -1) return false;
+    this.pendingModReplies.splice(idx, 1);
+    this.pendingModReplyFns.delete(id);
+    this.emit({ type: 'modqueue:updated', items: this.getPendingModReplies() });
+    return true;
+  }
+
+  private maybeAutoLearnViewerFact(viewer: ViewerProfile, text: string): void {
+    const clean = text.trim();
+    if (clean.length < 8 || clean.length > 180) return;
+    const patterns: Array<{ re: RegExp; label: string }> = [
+      { re: /\bmy\s+fav(?:orite|ourite)?\s+(?:game|hero|agent|champ|weapon)\s+is\s+([a-z0-9 '&-]{2,32})/i, label: 'Fav' },
+      { re: /\bi\s+main\s+([a-z0-9 '&-]{2,28})/i, label: 'Mains' },
+      { re: /\bi(?:'m| am)\s+from\s+([a-z ,'-]{2,28})/i, label: 'From' },
+      { re: /\bcall\s+me\s+([a-z0-9 _'-]{2,20})/i, label: 'Nickname' },
+      { re: /\bi\s+play\s+on\s+(pc|ps5|ps4|xbox|switch|steam deck|mobile)/i, label: 'Plays on' },
+    ];
+    for (const { re, label } of patterns) {
+      const m = re.exec(clean);
+      if (m && m[1]) {
+        const value = m[1].replace(/[.!?]+$/, '').trim();
+        if (!value) continue;
+        const snippet = `${label}: ${value}`;
+        const existing = viewer.notes || '';
+        if (existing.toLowerCase().includes(value.toLowerCase())) return;
+        const combined = existing ? `${existing} · ${snippet}` : snippet;
+        db.updateViewerMemory(viewer.platform, viewer.userId, combined.slice(0, 220));
+        return;
+      }
+    }
+  }
+
+  async reactToScreenSnapshot(params: {
+    imageBase64: string;
+    mimeType: string;
+    prompt?: string;
+    channel: string;
+    replyFn?: (text: string) => Promise<void>;
+  }): Promise<{ text: string; expression: AvatarExpression; model: string }> {
+    const settings = db.getSettings();
+    if (settings.emergencyMuted) {
+      throw new Error('Bruiser AI is muted. Unmute before analyzing the screen.');
+    }
+    this.setAvatarState('thinking');
+    this.playSfx('shutter');
+    try {
+      const visionModel =
+        settings.model === 'gemini-3.5-flash-lite' || settings.model === 'gemini-4-hydrogen'
+          ? settings.model
+          : 'gemini-helium';
+      const res = await analyzeScreenSnapshot({
+        settings,
+        channelName: params.channel,
+        imageBase64: params.imageBase64,
+        mimeType: params.mimeType,
+        prompt: params.prompt || 'React to what is currently happening on stream in 1-2 punchy sentences!',
+      });
+      db.logAiUsage({
+        model: visionModel,
+        promptTokens: res.promptTokens,
+        completionTokens: res.completionTokens,
+        totalTokens: res.totalTokens,
+        latencyMs: res.latencyMs,
+        success: true,
+      });
+      this.emit({ type: 'usage:updated', usage: db.getUsageSummary() });
+
+      const rawText = res.text || 'I see the screen, looking crisp!';
+      const safe = this.sanitizeOutgoing(rawText, false) || rawText;
+      await this.deliverBotMessage({
+        platform: 'twitch',
+        channel: params.channel,
+        text: safe,
+        expression: res.expression,
+        tokens: res.totalTokens,
+        latencyMs: res.latencyMs,
+        replyFn: params.replyFn,
+        speakWithTts: settings.ttsEnabled,
+        ttsCategory: 'streamerDirect',
+      });
+      this.pushOverlayNotification({
+        kind: 'event',
+        title: `${settings.botName} Screen Check`,
+        detail: safe,
+      });
+      return { text: safe, expression: res.expression, model: visionModel };
+    } catch (err) {
+      this.setAvatarState('idle');
+      throw err;
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Interactive Polls & Mini-Games (Word Scramble, Boss Raid, Viewer Duels)
+  // -------------------------------------------------------------------------
+
+  async startPoll(
+    question: string,
+    options: string[],
+    channel: string,
+    replyFn?: (text: string) => Promise<void>,
+  ): Promise<ActivePoll> {
+    const cleanOptions = options
+      .map((o) => o.trim())
+      .filter(Boolean)
+      .slice(0, 6);
+    if (!question.trim() || cleanOptions.length < 2) {
+      throw new Error('Provide a poll question and at least 2 options.');
+    }
+    this.pollVoters.clear();
+    const poll: ActivePoll = {
+      id: crypto.randomUUID(),
+      question: question.trim().slice(0, 140),
+      options: cleanOptions.map((label, idx) => ({ id: idx + 1, label: label.slice(0, 60), votes: 0 })),
+      totalVotes: 0,
+      startedAt: new Date().toISOString(),
+      closed: false,
+      winnerLabel: null,
+    };
+    this.activePoll = poll;
+    this.emit({ type: 'poll:updated', poll });
+    this.playSfx('chime');
+
+    const settings = db.getSettings();
+    const optList = poll.options.map((o) => `[${o.id}] ${o.label}`).join(' · ');
+    await this.deliverBotMessage({
+      platform: 'twitch',
+      channel,
+      text: `LIVE POLL: ${poll.question} — Type a number to vote! ${optList}`,
+      expression: 'hyped',
+      tokens: 0,
+      latencyMs: 0,
+      replyFn,
+      speakWithTts: settings.ttsEnabled,
+      ttsCategory: 'games',
+    });
+    return poll;
+  }
+
+  votePoll(voterKey: string, optionNumber: number): ActivePoll | null {
+    if (!this.activePoll || this.activePoll.closed) return null;
+    const opt = this.activePoll.options.find((o) => o.id === optionNumber);
+    if (!opt) return null;
+    const prevVote = this.pollVoters.get(voterKey);
+    if (prevVote === optionNumber) return this.activePoll;
+    if (prevVote) {
+      const oldOpt = this.activePoll.options.find((o) => o.id === prevVote);
+      if (oldOpt && oldOpt.votes > 0) oldOpt.votes -= 1;
+    } else {
+      this.activePoll.totalVotes += 1;
+    }
+    opt.votes += 1;
+    this.pollVoters.set(voterKey, optionNumber);
+    this.activePoll = {
+      ...this.activePoll,
+      options: this.activePoll.options.map((o) => ({ ...o })),
+    };
+    this.emit({ type: 'poll:updated', poll: this.activePoll });
+    return this.activePoll;
+  }
+
+  async endPoll(channel: string, replyFn?: (text: string) => Promise<void>): Promise<ActivePoll | null> {
+    if (!this.activePoll) return null;
+    const sorted = [...this.activePoll.options].sort((a, b) => b.votes - a.votes);
+    const winner = sorted[0];
+    const closed: ActivePoll = {
+      ...this.activePoll,
+      closed: true,
+      winnerLabel: winner && winner.votes > 0 ? winner.label : 'No votes cast',
+    };
+    this.activePoll = closed;
+    this.emit({ type: 'poll:updated', poll: closed });
+    this.playSfx('victory');
+
+    const settings = db.getSettings();
+    const summary =
+      winner && winner.votes > 0
+        ? `POLL CLOSED! Winner: "${winner.label}" with ${winner.votes}/${closed.totalVotes} votes!`
+        : 'POLL CLOSED! No votes were cast.';
+    await this.deliverBotMessage({
+      platform: 'twitch',
+      channel,
+      text: summary,
+      expression: 'hyped',
+      tokens: 0,
+      latencyMs: 0,
+      replyFn,
+      speakWithTts: settings.ttsEnabled,
+      ttsCategory: 'games',
+    });
+    const clearTimer = setTimeout(() => {
+      if (this.activePoll?.id === closed.id) {
+        this.activePoll = null;
+        this.emit({ type: 'poll:updated', poll: null });
+      }
+    }, 12_000);
+    clearTimer.unref();
+    return closed;
+  }
+
+  async startScrambleRound(
+    channel: string,
+    replyFn?: (text: string) => Promise<void>,
+  ): Promise<ActiveScramble> {
+    const pick = SCRAMBLE_WORD_BANK[Math.floor(Math.random() * SCRAMBLE_WORD_BANK.length)];
+    const round: ActiveScramble = {
+      id: crypto.randomUUID(),
+      scrambled: scrambleWord(pick.word),
+      answer: pick.word,
+      hint: pick.hint,
+      rewardPoints: 100,
+      startedAt: new Date().toISOString(),
+      solvedBy: null,
+    };
+    this.activeScramble = round;
+    this.emit({ type: 'scramble:updated', scramble: round });
+
+    const settings = db.getSettings();
+    await this.deliverBotMessage({
+      platform: 'twitch',
+      channel,
+      text: `WORD SCRAMBLE (+${round.rewardPoints} ${settings.currencyName}): Unscramble "${round.scrambled}" — Hint: ${round.hint}`,
+      expression: 'hyped',
+      tokens: 0,
+      latencyMs: 0,
+      replyFn,
+      speakWithTts: settings.ttsEnabled,
+      ttsCategory: 'games',
+    });
+    this.pushOverlayNotification({
+      kind: 'challenge',
+      title: 'Word Scramble!',
+      detail: `Unscramble: ${round.scrambled} (${round.hint})`,
+    });
+    return round;
+  }
+
+  private async resolveScrambleWinner(
+    winner: ViewerProfile,
+    replyFn: (text: string) => Promise<void>,
+    channel: string,
+  ): Promise<void> {
+    if (!this.activeScramble) return;
+    const reward = this.activeScramble.rewardPoints;
+    const answer = this.activeScramble.answer;
+    this.activeScramble = { ...this.activeScramble, solvedBy: winner.displayName };
+    db.adjustViewerPoints(winner.platform, winner.userId, reward);
+    this.emit({ type: 'scramble:updated', scramble: this.activeScramble });
+    this.playSfx('victory');
+
+    const settings = db.getSettings();
+    await this.deliverBotMessage({
+      platform: winner.platform,
+      channel,
+      text: `SOLVED! ${winner.displayName} unscrambled "${answer}" and scored +${reward} ${settings.currencyName}!`,
+      expression: 'hyped',
+      tokens: 0,
+      latencyMs: 0,
+      replyFn,
+      speakWithTts: settings.ttsEnabled,
+      ttsCategory: 'games',
+    });
+    this.pushOverlayNotification({
+      kind: 'challenge',
+      title: 'Scramble Winner',
+      detail: `${winner.displayName} solved "${answer}" (+${reward} ${settings.currencyName})`,
+    });
+  }
+
+  async startBossRaid(
+    channel: string,
+    replyFn?: (text: string) => Promise<void>,
+    bossName?: string,
+    maxHp = 500,
+  ): Promise<ActiveBossRaid> {
+    const bosses = ['Mecha Kraken', 'Glitch Dragon', 'Frame-Drop Titan', 'Lag Overlord', 'Shadow Warden'];
+    const chosen = bossName?.trim() || bosses[Math.floor(Math.random() * bosses.length)];
+    const hp = Math.max(100, Math.min(5000, Math.round(maxHp)));
+    this.bossLastAttackAt.clear();
+    const raid: ActiveBossRaid = {
+      id: crypto.randomUUID(),
+      bossName: chosen,
+      maxHp: hp,
+      currentHp: hp,
+      rewardPool: 300,
+      attackers: [],
+      startedAt: new Date().toISOString(),
+      defeated: false,
+    };
+    this.activeBoss = raid;
+    this.emit({ type: 'boss:updated', boss: raid });
+    this.playSfx('airhorn');
+
+    const settings = db.getSettings();
+    const prefix = sanitizeCommandPrefix(settings.commandPrefix);
+    await this.deliverBotMessage({
+      platform: 'twitch',
+      channel,
+      text: `BOSS RAID SPAWNED: ${raid.bossName} (${raid.maxHp} HP)! Chat, type ${prefix}attack to take it down for +${raid.rewardPool} ${settings.currencyName} split!`,
+      expression: 'alert',
+      tokens: 0,
+      latencyMs: 0,
+      replyFn,
+      speakWithTts: settings.ttsEnabled,
+      ttsCategory: 'games',
+    });
+    this.pushOverlayNotification({
+      kind: 'challenge',
+      title: `Boss Raid · ${raid.bossName}`,
+      detail: `${raid.maxHp} HP — Type ${prefix}attack in chat!`,
+    });
+    return raid;
+  }
+
+  async handleBossAttack(
+    viewer: ViewerProfile,
+    channel: string,
+    replyFn?: (text: string) => Promise<void>,
+  ): Promise<void> {
+    if (!this.activeBoss || this.activeBoss.defeated) {
+      await this.deliverBotMessage({
+        platform: viewer.platform,
+        channel,
+        text: `No active boss right now, ${viewer.displayName}!`,
+        expression: 'speaking',
+        tokens: 0,
+        latencyMs: 0,
+        replyFn,
+      });
+      return;
+    }
+
+    const now = Date.now();
+    const last = this.bossLastAttackAt.get(viewer.userId) ?? 0;
+    if (now - last < 6000) return;
+    this.bossLastAttackAt.set(viewer.userId, now);
+
+    const dmg = 35 + Math.floor(Math.random() * 55);
+    const crit = Math.random() < 0.2;
+    const totalDmg = crit ? dmg * 2 : dmg;
+
+    const existing = this.activeBoss.attackers.find((a) => a.displayName === viewer.displayName);
+    if (existing) {
+      existing.damage += totalDmg;
+    } else {
+      this.activeBoss.attackers.push({ displayName: viewer.displayName, damage: totalDmg });
+    }
+    this.activeBoss.currentHp = Math.max(0, this.activeBoss.currentHp - totalDmg);
+    const defeated = this.activeBoss.currentHp <= 0;
+    this.activeBoss.defeated = defeated;
+    this.activeBoss = {
+      ...this.activeBoss,
+      attackers: [...this.activeBoss.attackers].sort((a, b) => b.damage - a.damage),
+    };
+    this.emit({ type: 'boss:updated', boss: this.activeBoss });
+
+    const settings = db.getSettings();
+    if (defeated) {
+      this.playSfx('victory');
+      const mvp = this.activeBoss.attackers[0];
+      db.adjustViewerPoints(viewer.platform, viewer.userId, this.activeBoss.rewardPool);
+      await this.deliverBotMessage({
+        platform: viewer.platform,
+        channel,
+        text: `BOSS DEFEATED! ${viewer.displayName} landed the final blow (${totalDmg} DMG) on ${this.activeBoss.bossName}! MVP: ${mvp?.displayName || viewer.displayName} (+${this.activeBoss.rewardPool} ${settings.currencyName})`,
+        expression: 'hyped',
+        tokens: 0,
+        latencyMs: 0,
+        replyFn,
+        speakWithTts: settings.ttsEnabled,
+        ttsCategory: 'games',
+      });
+      this.pushOverlayNotification({
+        kind: 'challenge',
+        title: `${this.activeBoss.bossName} Defeated!`,
+        detail: `Final blow by ${viewer.displayName} · MVP: ${mvp?.displayName || viewer.displayName}`,
+      });
+      return;
+    }
+
+    await this.deliverBotMessage({
+      platform: viewer.platform,
+      channel,
+      text: `${viewer.displayName} hits ${this.activeBoss.bossName} for ${totalDmg}${crit ? ' CRIT' : ''} DMG! (${this.activeBoss.currentHp}/${this.activeBoss.maxHp} HP left)`,
+      expression: crit ? 'hyped' : 'speaking',
+      tokens: 0,
+      latencyMs: 0,
+      replyFn,
+    });
+  }
+
+  private async handleDuelStart(
+    viewer: ViewerProfile,
+    args: string,
+    channel: string,
+    replyFn?: (text: string) => Promise<void>,
+  ): Promise<void> {
+    const settings = db.getSettings();
+    const prefix = sanitizeCommandPrefix(settings.commandPrefix);
+    const parts = args.trim().split(/\s+/);
+    const targetRaw = (parts[0] || '').replace(/^@/, '').toLowerCase();
+    const amount = Math.round(Number(parts[1] || 50));
+
+    if (!targetRaw || targetRaw === viewer.username.toLowerCase() || !Number.isFinite(amount) || amount < 10) {
+      await this.deliverBotMessage({
+        platform: viewer.platform,
+        channel,
+        text: `Usage: ${prefix}duel @username <amount> (min 10 ${settings.currencyName})`,
+        expression: 'speaking',
+        tokens: 0,
+        latencyMs: 0,
+        replyFn,
+      });
+      return;
+    }
+
+    if (viewer.points < amount) {
+      await this.deliverBotMessage({
+        platform: viewer.platform,
+        channel,
+        text: `${viewer.displayName}, you need ${amount} ${settings.currencyName} to start that duel (you have ${viewer.points}).`,
+        expression: 'sarcastic',
+        tokens: 0,
+        latencyMs: 0,
+        replyFn,
+      });
+      return;
+    }
+
+    this.pendingDuels.set(targetRaw, {
+      challengerId: viewer.userId,
+      challengerUsername: viewer.username.toLowerCase(),
+      challengerName: viewer.displayName,
+      targetUsername: targetRaw,
+      platform: viewer.platform,
+      amount,
+      expiresAt: Date.now() + 60_000,
+    });
+
+    await this.deliverBotMessage({
+      platform: viewer.platform,
+      channel,
+      text: `DUEL CHALLENGE! ${viewer.displayName} challenged @${targetRaw} for ${amount} ${settings.currencyName}! Type ${prefix}accept within 60s.`,
+      expression: 'hyped',
+      tokens: 0,
+      latencyMs: 0,
+      replyFn,
+    });
+  }
+
+  private async handleDuelAccept(
+    viewer: ViewerProfile,
+    channel: string,
+    replyFn?: (text: string) => Promise<void>,
+  ): Promise<void> {
+    const key = viewer.username.toLowerCase();
+    const duel = this.pendingDuels.get(key);
+    if (!duel || Date.now() > duel.expiresAt) {
+      this.pendingDuels.delete(key);
+      await this.deliverBotMessage({
+        platform: viewer.platform,
+        channel,
+        text: `No active duel challenge waiting for ${viewer.displayName}.`,
+        expression: 'speaking',
+        tokens: 0,
+        latencyMs: 0,
+        replyFn,
+      });
+      return;
+    }
+
+    const settings = db.getSettings();
+    if (viewer.points < duel.amount) {
+      await this.deliverBotMessage({
+        platform: viewer.platform,
+        channel,
+        text: `${viewer.displayName}, you need ${duel.amount} ${settings.currencyName} to accept the duel.`,
+        expression: 'sarcastic',
+        tokens: 0,
+        latencyMs: 0,
+        replyFn,
+      });
+      return;
+    }
+
+    this.pendingDuels.delete(key);
+    const challengerWins = Math.random() < 0.5;
+    if (challengerWins) {
+      db.adjustViewerPoints(duel.platform, duel.challengerId, duel.amount);
+      db.adjustViewerPoints(viewer.platform, viewer.userId, -duel.amount);
+    } else {
+      db.adjustViewerPoints(duel.platform, duel.challengerId, -duel.amount);
+      db.adjustViewerPoints(viewer.platform, viewer.userId, duel.amount);
+    }
+    this.playSfx('rimshot');
+
+    const winnerName = challengerWins ? duel.challengerName : viewer.displayName;
+    const loserName = challengerWins ? viewer.displayName : duel.challengerName;
+    await this.deliverBotMessage({
+      platform: viewer.platform,
+      channel,
+      text: `DUEL RESULT: ${winnerName} defeated ${loserName} and claimed ${duel.amount} ${settings.currencyName}!`,
+      expression: 'hyped',
+      tokens: 0,
+      latencyMs: 0,
+      replyFn,
+      speakWithTts: settings.ttsEnabled,
+      ttsCategory: 'games',
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // v0.6.0 Community Modules: Counters, Goals, Predictions, Giveaways, Heists,
+  // Shoutouts, Shield Mode & Visual Automations
+  // -------------------------------------------------------------------------
+
+  incrementCounter(name: string, delta = 1): StreamCounter {
+    const updated = db.incrementCounter(name, delta);
+    this.emit({ type: 'counters:updated', counters: db.listCounters() });
+    return updated;
+  }
+
+  advanceGoal(goalType: 'followers' | 'subscribers' | 'bits' | 'points' | 'custom', delta = 1): void {
+    const { goals, newlyCompleted } = db.incrementStreamGoalsByType(goalType, delta);
+    this.emit({ type: 'goals:updated', goals });
+    for (const completed of newlyCompleted) {
+      this.playSfx('victory');
+      this.pushOverlayNotification({
+        kind: 'event',
+        title: `Goal Reached · ${completed.title}!`,
+        detail: `${completed.currentValue} / ${completed.targetValue} achieved — thank you chat!`,
+      });
+    }
+  }
+
+  async setShieldMode(
+    active: boolean,
+    channel: string,
+    _replyFn?: (text: string) => Promise<void>,
+  ): Promise<{ appliedToTwitch: boolean; note: string }> {
+    const updated = db.updateSettings({ shieldModeActive: active });
+    this.emit({ type: 'settings:updated', settings: updated });
+    this.pushOverlayNotification({
+      kind: 'event',
+      title: active ? 'Anti-Raid Shield Active' : 'Anti-Raid Shield Off',
+      detail: active
+        ? `Link, caps & spam protection locked on for ${channel}.`
+        : 'Normal chat rules restored.',
+    });
+    if (this.shieldModeHandler) {
+      return this.shieldModeHandler(active);
+    }
+    return { appliedToTwitch: false, note: 'Local AutoMod shield updated.' };
+  }
+
+  async triggerShoutout(
+    username: string,
+    channel: string,
+    replyFn?: (text: string) => Promise<void>,
+    raidViewers?: number,
+  ): Promise<ShoutoutCard> {
+    const clean = username.trim().replace(/^@/, '');
+    const info = this.shoutoutLookupHandler
+      ? await this.shoutoutLookupHandler(clean)
+      : {
+          username: clean.toLowerCase(),
+          displayName: clean,
+          gameName: 'Streaming Live',
+          channelUrl: `https://twitch.tv/${clean.toLowerCase()}`,
+          clipUrl: null,
+        };
+    const card: ShoutoutCard = {
+      id: crypto.randomUUID(),
+      ...info,
+      viewerCount: raidViewers,
+      createdAt: new Date().toISOString(),
+    };
+    this.emit({ type: 'shoutout:show', shoutout: card });
+    this.playSfx('chime');
+    const settings = db.getSettings();
+    const text = `SHOUTOUT to ${card.displayName}! Go drop them a follow at ${card.channelUrl} — last seen playing ${card.gameName}!`;
+    await this.deliverBotMessage({
+      platform: 'twitch',
+      channel,
+      text,
+      expression: 'hyped',
+      tokens: 0,
+      latencyMs: 0,
+      replyFn,
+      speakWithTts: settings.ttsEnabled,
+      ttsCategory: 'games',
+    });
+    this.pushOverlayNotification({
+      kind: 'event',
+      title: `Shoutout · ${card.displayName}`,
+      detail: `${card.gameName} · ${card.channelUrl}`,
+    });
+    return card;
+  }
+
+  async startPrediction(
+    question: string,
+    option1: string,
+    option2: string,
+    channel: string,
+    replyFn?: (text: string) => Promise<void>,
+  ): Promise<ActivePrediction> {
+    const prediction: ActivePrediction = {
+      id: crypto.randomUUID(),
+      question: question.trim().slice(0, 140),
+      options: [
+        { id: 1, label: option1.trim().slice(0, 60), totalPoints: 0, bettors: 0 },
+        { id: 2, label: option2.trim().slice(0, 60), totalPoints: 0, bettors: 0 },
+      ],
+      bets: [],
+      status: 'open',
+      winnerOptionId: null,
+      startedAt: new Date().toISOString(),
+    };
+    this.activePrediction = prediction;
+    this.emit({ type: 'prediction:updated', prediction });
+    this.playSfx('chime');
+    const settings = db.getSettings();
+    const prefix = sanitizeCommandPrefix(settings.commandPrefix);
+    await this.deliverBotMessage({
+      platform: 'twitch',
+      channel,
+      text: `PREDICTION OPEN: ${prediction.question} — [1] ${prediction.options[0].label} vs [2] ${prediction.options[1].label}. Bet with ${prefix}bet <1|2> <amount>!`,
+      expression: 'hyped',
+      tokens: 0,
+      latencyMs: 0,
+      replyFn,
+      speakWithTts: settings.ttsEnabled,
+      ttsCategory: 'games',
+    });
+    return prediction;
+  }
+
+  async placePredictionBet(
+    viewer: ViewerProfile,
+    optionId: number,
+    amount: number,
+    channel: string,
+    replyFn?: (text: string) => Promise<void>,
+  ): Promise<void> {
+    const settings = db.getSettings();
+    const prefix = sanitizeCommandPrefix(settings.commandPrefix);
+    if (!this.activePrediction || this.activePrediction.status !== 'open') {
+      await this.deliverBotMessage({
+        platform: viewer.platform,
+        channel,
+        text: `No open prediction accepting bets right now, ${viewer.displayName}.`,
+        expression: 'speaking',
+        tokens: 0,
+        latencyMs: 0,
+        replyFn,
+      });
+      return;
+    }
+    if ((optionId !== 1 && optionId !== 2) || !Number.isFinite(amount) || amount < 10) {
+      await this.deliverBotMessage({
+        platform: viewer.platform,
+        channel,
+        text: `Usage: ${prefix}bet <1|2> <amount> (min 10 ${settings.currencyName})`,
+        expression: 'speaking',
+        tokens: 0,
+        latencyMs: 0,
+        replyFn,
+      });
+      return;
+    }
+    if (viewer.points < amount) {
+      await this.deliverBotMessage({
+        platform: viewer.platform,
+        channel,
+        text: `${viewer.displayName}, you only have ${viewer.points} ${settings.currencyName}.`,
+        expression: 'sarcastic',
+        tokens: 0,
+        latencyMs: 0,
+        replyFn,
+      });
+      return;
+    }
+    const existing = this.activePrediction.bets.find(
+      (b) => b.userId === viewer.userId && b.platform === viewer.platform,
+    );
+    if (existing) {
+      await this.deliverBotMessage({
+        platform: viewer.platform,
+        channel,
+        text: `${viewer.displayName}, you already placed a bet on Option ${existing.optionId}.`,
+        expression: 'speaking',
+        tokens: 0,
+        latencyMs: 0,
+        replyFn,
+      });
+      return;
+    }
+    db.adjustViewerPoints(viewer.platform, viewer.userId, -amount);
+    this.activePrediction.bets.push({
+      userId: viewer.userId,
+      displayName: viewer.displayName,
+      platform: viewer.platform,
+      optionId,
+      amount,
+    });
+    const opt = this.activePrediction.options.find((o) => o.id === optionId)!;
+    opt.totalPoints += amount;
+    opt.bettors += 1;
+    this.activePrediction = {
+      ...this.activePrediction,
+      options: this.activePrediction.options.map((o) => ({ ...o })),
+      bets: [...this.activePrediction.bets],
+    };
+    this.emit({ type: 'prediction:updated', prediction: this.activePrediction });
+    await this.deliverBotMessage({
+      platform: viewer.platform,
+      channel,
+      text: `${viewer.displayName} bet ${amount} ${settings.currencyName} on [${optionId}] ${opt.label}!`,
+      expression: 'speaking',
+      tokens: 0,
+      latencyMs: 0,
+      replyFn,
+    });
+  }
+
+  lockPrediction(): ActivePrediction | null {
+    if (!this.activePrediction || this.activePrediction.status !== 'open') return this.activePrediction;
+    this.activePrediction = { ...this.activePrediction, status: 'locked' };
+    this.emit({ type: 'prediction:updated', prediction: this.activePrediction });
+    return this.activePrediction;
+  }
+
+  async resolvePrediction(
+    winnerOptionId: number,
+    channel: string,
+    replyFn?: (text: string) => Promise<void>,
+  ): Promise<ActivePrediction | null> {
+    if (!this.activePrediction) return null;
+    const pred = this.activePrediction;
+    const winOpt = pred.options.find((o) => o.id === winnerOptionId);
+    if (!winOpt) throw new Error('Invalid prediction option ID.');
+
+    const totalPool = pred.options.reduce((sum, o) => sum + o.totalPoints, 0);
+    const winningPool = winOpt.totalPoints;
+    const winners = pred.bets.filter((b) => b.optionId === winnerOptionId);
+    for (const bet of winners) {
+      const payout = winningPool > 0 ? Math.round((bet.amount / winningPool) * totalPool) : bet.amount;
+      db.adjustViewerPoints(bet.platform, bet.userId, payout);
+    }
+
+    this.activePrediction = { ...pred, status: 'resolved', winnerOptionId };
+    this.emit({ type: 'prediction:updated', prediction: this.activePrediction });
+    this.playSfx('victory');
+
+    const settings = db.getSettings();
+    await this.deliverBotMessage({
+      platform: 'twitch',
+      channel,
+      text: `PREDICTION RESOLVED! Winner: [${winnerOptionId}] ${winOpt.label}! ${winners.length} winner(s) split ${totalPool} ${settings.currencyName}!`,
+      expression: 'hyped',
+      tokens: 0,
+      latencyMs: 0,
+      replyFn,
+      speakWithTts: settings.ttsEnabled,
+      ttsCategory: 'games',
+    });
+
+    const resolvedId = pred.id;
+    const t = setTimeout(() => {
+      if (this.activePrediction?.id === resolvedId) {
+        this.activePrediction = null;
+        this.emit({ type: 'prediction:updated', prediction: null });
+      }
+    }, 12_000);
+    t.unref();
+    return this.activePrediction;
+  }
+
+  async cancelPrediction(channel: string, replyFn?: (text: string) => Promise<void>): Promise<void> {
+    if (!this.activePrediction) return;
+    for (const bet of this.activePrediction.bets) {
+      db.adjustViewerPoints(bet.platform, bet.userId, bet.amount);
+    }
+    this.activePrediction = null;
+    this.emit({ type: 'prediction:updated', prediction: null });
+    await this.deliverBotMessage({
+      platform: 'twitch',
+      channel,
+      text: 'Prediction cancelled — all points have been refunded!',
+      expression: 'speaking',
+      tokens: 0,
+      latencyMs: 0,
+      replyFn,
+    });
+  }
+
+  async startGiveaway(
+    title: string,
+    keyword = '!enter',
+    subLuckMultiplier = 2,
+    channel = 'studio-live',
+    replyFn?: (text: string) => Promise<void>,
+  ): Promise<ActiveGiveaway> {
+    const giveaway: ActiveGiveaway = {
+      id: crypto.randomUUID(),
+      title: title.trim().slice(0, 80) || 'Community Giveaway',
+      keyword: keyword.trim().slice(0, 32) || '!enter',
+      subLuckMultiplier: Math.max(1, Math.min(5, Math.round(subLuckMultiplier || 2))),
+      entries: [],
+      winner: null,
+      active: true,
+      startedAt: new Date().toISOString(),
+    };
+    this.activeGiveaway = giveaway;
+    this.emit({ type: 'giveaway:updated', giveaway });
+    this.playSfx('chime');
+    const settings = db.getSettings();
+    await this.deliverBotMessage({
+      platform: 'twitch',
+      channel,
+      text: `GIVEAWAY STARTED: "${giveaway.title}"! Type ${giveaway.keyword} in chat to enter (Subs/VIPs get ${giveaway.subLuckMultiplier}x luck)!`,
+      expression: 'hyped',
+      tokens: 0,
+      latencyMs: 0,
+      replyFn,
+      speakWithTts: settings.ttsEnabled,
+      ttsCategory: 'games',
+    });
+    return giveaway;
+  }
+
+  enterGiveaway(viewer: ViewerProfile): boolean {
+    if (!this.activeGiveaway || !this.activeGiveaway.active) return false;
+    if (
+      this.activeGiveaway.entries.some(
+        (e) => e.userId === viewer.userId && e.platform === viewer.platform,
+      )
+    ) {
+      return false;
+    }
+    const weight =
+      viewer.role === 'subscriber' || viewer.role === 'vip'
+        ? this.activeGiveaway.subLuckMultiplier
+        : 1;
+    this.activeGiveaway = {
+      ...this.activeGiveaway,
+      entries: [
+        ...this.activeGiveaway.entries,
+        { userId: viewer.userId, displayName: viewer.displayName, platform: viewer.platform, weight },
+      ],
+    };
+    this.emit({ type: 'giveaway:updated', giveaway: this.activeGiveaway });
+    return true;
+  }
+
+  async drawGiveawayWinner(
+    channel: string,
+    replyFn?: (text: string) => Promise<void>,
+  ): Promise<ActiveGiveaway | null> {
+    if (!this.activeGiveaway || this.activeGiveaway.entries.length === 0) {
+      throw new Error('No giveaway entries to draw from yet.');
+    }
+    const totalWeight = this.activeGiveaway.entries.reduce((sum, e) => sum + e.weight, 0);
+    let roll = Math.random() * totalWeight;
+    let chosen = this.activeGiveaway.entries[0];
+    for (const entry of this.activeGiveaway.entries) {
+      roll -= entry.weight;
+      if (roll <= 0) {
+        chosen = entry;
+        break;
+      }
+    }
+    this.activeGiveaway = {
+      ...this.activeGiveaway,
+      winner: { userId: chosen.userId, displayName: chosen.displayName, platform: chosen.platform },
+    };
+    this.emit({ type: 'giveaway:updated', giveaway: this.activeGiveaway });
+    this.playSfx('victory');
+    const settings = db.getSettings();
+    await this.deliverBotMessage({
+      platform: 'twitch',
+      channel,
+      text: `GIVEAWAY WINNER: Congratulations ${chosen.displayName} — you won "${this.activeGiveaway.title}"!`,
+      expression: 'hyped',
+      tokens: 0,
+      latencyMs: 0,
+      replyFn,
+      speakWithTts: settings.ttsEnabled,
+    });
+    this.pushOverlayNotification({
+      kind: 'reward',
+      title: `Giveaway Winner!`,
+      detail: `${chosen.displayName} won "${this.activeGiveaway.title}"`,
+    });
+    return this.activeGiveaway;
+  }
+
+  endGiveaway(): void {
+    this.activeGiveaway = null;
+    this.emit({ type: 'giveaway:updated', giveaway: null });
+  }
+
+  async joinOrStartHeist(
+    viewer: ViewerProfile,
+    wager: number,
+    channel: string,
+    replyFn?: (text: string) => Promise<void>,
+  ): Promise<void> {
+    const settings = db.getSettings();
+    const prefix = sanitizeCommandPrefix(settings.commandPrefix);
+    if (viewer.points < wager) {
+      await this.deliverBotMessage({
+        platform: viewer.platform,
+        channel,
+        text: `${viewer.displayName}, you need ${wager} ${settings.currencyName} to join the heist.`,
+        expression: 'sarcastic',
+        tokens: 0,
+        latencyMs: 0,
+        replyFn,
+      });
+      return;
+    }
+
+    if (!this.activeHeist || this.activeHeist.status !== 'recruiting') {
+      const targets = ['Neon Vault', 'Cyber Casino', 'Mega Server Bank', 'Loot Express'];
+      const targetName = targets[Math.floor(Math.random() * targets.length)];
+      db.adjustViewerPoints(viewer.platform, viewer.userId, -wager);
+      this.activeHeist = {
+        id: crypto.randomUUID(),
+        targetName,
+        participants: [
+          { userId: viewer.userId, displayName: viewer.displayName, platform: viewer.platform, wager },
+        ],
+        endsAt: new Date(Date.now() + 20_000).toISOString(),
+        status: 'recruiting',
+        summary: null,
+      };
+      this.emit({ type: 'heist:updated', heist: this.activeHeist });
+      this.playSfx('drumroll');
+      await this.deliverBotMessage({
+        platform: viewer.platform,
+        channel,
+        text: `HEIST CREW FORMING! ${viewer.displayName} is raiding the ${targetName} (${wager} ${settings.currencyName}). Type ${prefix}heist <amount> within 20s to join!`,
+        expression: 'hyped',
+        tokens: 0,
+        latencyMs: 0,
+        replyFn,
+      });
+      if (this.heistTimer) clearTimeout(this.heistTimer);
+      this.heistTimer = setTimeout(() => {
+        void this.resolveHeist(channel, replyFn);
+      }, 20_000);
+      this.heistTimer.unref();
+      return;
+    }
+
+    if (
+      this.activeHeist.participants.some(
+        (p) => p.userId === viewer.userId && p.platform === viewer.platform,
+      )
+    ) {
+      return;
+    }
+    db.adjustViewerPoints(viewer.platform, viewer.userId, -wager);
+    this.activeHeist = {
+      ...this.activeHeist,
+      participants: [
+        ...this.activeHeist.participants,
+        { userId: viewer.userId, displayName: viewer.displayName, platform: viewer.platform, wager },
+      ],
+    };
+    this.emit({ type: 'heist:updated', heist: this.activeHeist });
+    await this.deliverBotMessage({
+      platform: viewer.platform,
+      channel,
+      text: `${viewer.displayName} joined the ${this.activeHeist.targetName} crew! (${this.activeHeist.participants.length} raiders)`,
+      expression: 'speaking',
+      tokens: 0,
+      latencyMs: 0,
+      replyFn,
+    });
+  }
+
+  async resolveHeist(channel: string, replyFn?: (text: string) => Promise<void>): Promise<void> {
+    if (!this.activeHeist || this.activeHeist.status !== 'recruiting') return;
+    const heist = this.activeHeist;
+    const settings = db.getSettings();
+    const successRate = Math.min(0.75, 0.45 + heist.participants.length * 0.06);
+    const survivors: string[] = [];
+    for (const p of heist.participants) {
+      if (Math.random() < successRate) {
+        const reward = Math.round(p.wager * 2);
+        db.adjustViewerPoints(p.platform, p.userId, reward);
+        survivors.push(`${p.displayName} (+${reward})`);
+      }
+    }
+    const summary =
+      survivors.length > 0
+        ? `HEIST COMPLETE on ${heist.targetName}! Escaped with loot: ${survivors.join(', ')} ${settings.currencyName}!`
+        : `HEIST BUSTED! Security caught the whole squad at ${heist.targetName}!`;
+
+    this.activeHeist = { ...heist, status: 'resolved', summary };
+    this.emit({ type: 'heist:updated', heist: this.activeHeist });
+    this.playSfx(survivors.length > 0 ? 'victory' : 'buzzer');
+    await this.deliverBotMessage({
+      platform: 'twitch',
+      channel,
+      text: summary,
+      expression: survivors.length > 0 ? 'hyped' : 'sarcastic',
+      tokens: 0,
+      latencyMs: 0,
+      replyFn,
+    });
+    const clearT = setTimeout(() => {
+      if (this.activeHeist?.id === heist.id) {
+        this.activeHeist = null;
+        this.emit({ type: 'heist:updated', heist: null });
+      }
+    }, 10_000);
+    clearT.unref();
+  }
+
+  async evaluateAutomationRules(
+    triggerType: AutomationTriggerType,
+    payloadValue: string,
+    channel: string,
+    replyFn?: (text: string) => Promise<void>,
+  ): Promise<void> {
+    const rules = db.listAutomationRules().filter((r) => r.enabled && r.triggerType === triggerType);
+    if (rules.length === 0) return;
+    const now = Date.now();
+    const lowerPayload = payloadValue.toLowerCase();
+
+    for (const rule of rules) {
+      const targetVal = rule.triggerValue.trim().toLowerCase();
+      if (targetVal) {
+        if (triggerType === 'obs_scene') {
+          if (lowerPayload !== targetVal) continue;
+        } else if (!lowerPayload.includes(targetVal)) {
+          continue;
+        }
+      }
+      const last = this.automationLastFired.get(rule.id) ?? 0;
+      if (now - last < rule.cooldownSec * 1000) continue;
+      this.automationLastFired.set(rule.id, now);
+      db.markAutomationFired(rule.id);
+      await this.fireAutomationRule(rule, channel, replyFn);
+    }
+  }
+
+  async fireAutomationRule(
+    rule: AutomationRule,
+    channel: string,
+    replyFn?: (text: string) => Promise<void>,
+  ): Promise<void> {
+    const target = rule.actionTarget.trim();
+    if (rule.actionType === 'play_sfx' && target) {
+      this.playSfx(target);
+    } else if (rule.actionType === 'switch_layout' && target && this.layoutSwitchHandler) {
+      this.layoutSwitchHandler(target);
+    } else if (rule.actionType === 'obs_scene' && target && this.obsSceneHandler) {
+      await this.obsSceneHandler(target).catch(() => {});
+    } else if (rule.actionType === 'obs_source_toggle' && target && this.obsSourceToggleHandler) {
+      const [sourceName, secRaw] = target.split(':');
+      const sec = Number.parseFloat(secRaw || '5') || 5;
+      await this.obsSourceToggleHandler(sourceName.trim(), sec).catch(() => {});
+    } else if (rule.actionType === 'counter_increment' && target) {
+      this.incrementCounter(target, 1);
+    } else if (rule.actionType === 'create_clip') {
+      await this.triggerClip({
+        requestedBy: rule.name,
+        source: 'obs',
+        channel,
+        role: 'broadcaster',
+        replyFn,
+      }).catch(() => {});
+    } else if (rule.actionType === 'chat_message' && target) {
+      await this.deliverBotMessage({
+        platform: 'twitch',
+        channel,
+        text: target,
+        expression: 'hyped',
+        tokens: 0,
+        latencyMs: 0,
+        replyFn,
       });
     }
   }
@@ -888,7 +3696,7 @@ export class BruiserOrchestrator {
   }
 
   async deliverBotMessage(params: {
-    platform: 'twitch' | 'youtube' | 'tiktok' | 'kick';
+    platform: PlatformId;
     channel: string;
     text: string;
     expression: AvatarExpression;
@@ -896,6 +3704,8 @@ export class BruiserOrchestrator {
     latencyMs: number;
     replyFn?: (text: string) => Promise<void>;
     speakWithTts?: boolean;
+    ttsCategory?: TtsCategory;
+    forceSpeak?: boolean;
   }): Promise<ChatLogEntry> {
     const settings = db.getSettings();
     const safeText = this.sanitizeOutgoing(params.text, true);
@@ -929,6 +3739,12 @@ export class BruiserOrchestrator {
     this.emit({ type: 'chat:message', entry });
     this.setAvatarState(params.expression, safeText);
 
+    if (settings.syncCooldownToOverlay) {
+      const holdMs = Math.max(3, settings.overlayDurationSec) * 1000;
+      this.overlayBusyUntilMs = Math.max(this.overlayBusyUntilMs, Date.now() + holdMs);
+      this.emit({ type: 'pacing:updated', pacing: this.getPacingStatus() });
+    }
+
     if (params.replyFn) {
       try {
         await params.replyFn(safeText);
@@ -937,7 +3753,34 @@ export class BruiserOrchestrator {
       }
     }
 
-    if (params.speakWithTts) {
+    // Optional multistream unified reply broadcast to secondary connected platforms
+    if (settings.multistreamBroadcastReplies) {
+      for (const [plat, sender] of Object.entries(this.platformSenders) as Array<
+        [PlatformId, ((text: string) => Promise<void>) | undefined]
+      >) {
+        if (!sender || plat === params.platform) continue;
+        void sender(safeText).catch(() => {});
+      }
+    }
+
+    const category: TtsCategory = params.ttsCategory || 'community';
+    const ttsDecision = evaluateTtsDecision({
+      settings,
+      category,
+      requestedSpeak: Boolean(params.speakWithTts),
+      nowMs: Date.now(),
+      lastTtsSpokenAtMs: this.lastTtsSpokenAtMs,
+      forceSpeak: params.forceSpeak,
+    });
+
+    if (ttsDecision.speak) {
+      this.lastTtsSpokenAtMs = Date.now();
+      const ttsMeta = {
+        audience: ttsDecision.audience,
+        category,
+        privateStreamerOnly: ttsDecision.privateStreamerOnly,
+      };
+
       if (process.env['GEMINI_API_KEY']) {
         try {
           const audio = await generateSpeechAudio({
@@ -952,12 +3795,14 @@ export class BruiserOrchestrator {
               mimeType: audio.mimeType,
               text: safeText,
               expression: params.expression,
+              ...ttsMeta,
             });
           } else {
             this.emit({
               type: 'tts:speak',
               text: safeText,
               expression: params.expression,
+              ...ttsMeta,
             });
           }
         } catch (err) {
@@ -966,6 +3811,7 @@ export class BruiserOrchestrator {
             type: 'tts:speak',
             text: safeText,
             expression: params.expression,
+            ...ttsMeta,
           });
         }
       } else {
@@ -973,6 +3819,7 @@ export class BruiserOrchestrator {
           type: 'tts:speak',
           text: safeText,
           expression: params.expression,
+          ...ttsMeta,
         });
       }
     }
@@ -985,7 +3832,8 @@ export class BruiserOrchestrator {
       if (this.currentExpression === params.expression) {
         this.setAvatarState('idle');
       }
-    }, Math.min(18000, Math.max(5000, safeText.length * 60)));
+    }, Math.min(20000, Math.max(6000, safeText.length * 65)));
+    this.idleTimer.unref();
 
     return entry;
   }

@@ -4,6 +4,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import zlib from 'node:zlib';
 import type { UpdateApplyResult, UpdateCheckResult } from '../src/types/bruiser.ts';
+import { APP_ROOT_DIR, db } from './db.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -31,11 +32,12 @@ const PROTECTED_ROOT_ENTRIES = new Set([
   'data',
   'logs',
   'node_modules',
+  'runtime',
   '.git',
   '.env',
 ]);
 
-const ROOT_DIR = path.resolve(process.cwd());
+const ROOT_DIR = APP_ROOT_DIR;
 
 let updateInProgress = false;
 
@@ -511,6 +513,9 @@ export async function applyLatestUpdate(): Promise<UpdateApplyResult> {
     const depsChanged =
       getDepsSignature(oldPkgText) !== getDepsSignature(pkgEntry.content.toString('utf8'));
 
+    // Flush WAL and snapshot SQLite (OAuth tokens, settings, commands, viewers) before replacing app files
+    db.backupBeforeUpdate(latestVersion);
+
     // Replace old dist/ assets cleanly once the archive has passed all validations
     const distDir = path.join(ROOT_DIR, 'dist');
     if (fs.existsSync(distDir)) {
@@ -555,6 +560,7 @@ export async function applyLatestUpdate(): Promise<UpdateApplyResult> {
 
     const managed = isSupervisorManaged();
     setTimeout(() => {
+      db.checkpoint();
       // Exit code 42 signals scripts/run-with-logs.mjs to restart cleanly on the new version.
       process.exit(42);
     }, 1200);

@@ -1,127 +1,49 @@
-# Architecture & Developer Guide
+# Bruiser AI — Architecture Overview (v0.6.0)
 
-Bruiser AI runs as a single Node.js (`>= 22.0.0`) full-stack server (`server.ts`) hosting:
-1. **Express REST API & OAuth Handlers** (`/api/*`, `/auth/callback*`)
-2. **Real-Time WebSocket Hub** (`/ws`) synchronizing the dashboard and OBS browser overlays
-3. **Platform Ingestion Adapters** (`server/platforms/*`)
-4. **Co-Host Orchestrator** (`server/orchestrator.ts`)
-5. **Multi-Provider AI & TTS Client** (`server/ai.ts` — Gemini/Gemma, Ollama, OpenAI)
-6. **SQLite Persistence** (`server/db.ts`, stored at `data/bruiser.db`)
-7. **React + Vite Dashboard & Queued OBS Overlays** (`src/`)
+Bruiser AI is a single-process Node.js + React TypeScript studio application designed to run locally on a streamer's PC with zero cloud database dependencies.
 
 ---
 
-## End-to-End Message Pipeline
+## High-Level Components
 
 ```text
-  Twitch IRC / YouTube Live / Studio Simulator (POST /api/chat/send)
-                                  │
-                                  ▼
-                   NormalizedChatMessage (platform, user, role, text, replyFn)
-                                  │
-                                  ▼
-                   BruiserOrchestrator.processIncomingMessage()
-                     ├── 1. Upsert viewer & award loyalty points (SQLite)
-                     ├── 2. Persist incoming chat log + emit `chat:message`
-                     ├── 3. Check active !trivia answer match
-                     ├── 4. Route !<prefix> built-in & custom commands
-                     └── 5. Direct mention (@Bruiser) or spontaneousChance roll
-                                  │
-                                  ▼
-                   Moderation, Safety, Anti-Flood & Cooldown Gate
-                     ├── Emergency mute / aiEnabled check
-                     ├── Blocked words & restricted topics check
-                     ├── Prompt/code/mod-command injection check (`isMaliciousOrInjectionPrompt`)
-                     ├── Sliding-window flood + 20s duplicate suppression
-                     ├── Per-user & global reply cooldowns
-                     └── `aiTurnInFlight` single-flight concurrency lock + `pruneMaps()`
-                                  │
-                                  ▼
-                   server/ai.ts -> Multi-Provider AI (25s timeout)
-                     ├── Provider router: `gemini` (`gemma-4-26b-a4b-it` default), `ollama`, or `openai`
-                     ├── Gemini-only guard for `thinking_level` & JSON `response_format.schema`
-                     ├── System instruction (persona, length, strict chat-only scope, [SKIP])
-                     ├── `neutralizeUntrustedText()` inside `<chat_history>`, `<viewer_memory>`, `<viewer_message>`
-                     ├── Emotion tag parser ([SPEAKING|HYPED|SARCASTIC|ALERT])
-                     └── Similarity check (skip if >= 0.78 overlap on non-direct)
-                                  │
-                                  ▼
-                   deliverBotMessage()
-                     ├── `sanitizeOutgoing()` (strip code fences, hidden/control chars, leading `/` & `.`,
-                     │   AI-generated URLs, markup, and secret/env patterns)
-                     ├── Save to `chat_logs` + emit `chat:message` + `avatar:state` (dynamic idle timer <= 18s)
-                     ├── Invoke `replyFn` -> Twitch PRIVMSG (re-stripped) / YouTube liveChat/messages
-                     └── Optional `generateSpeechAudio` (gemini-3.8-flash-lite-tts, 20s timeout)
-                         ├── Success -> emit `tts:audio` (base64 WAV) -> Dashboard & OBS Overlay
-                         └── Unavailable/keyless -> emit `tts:speak` -> browser `speechSynthesis` fallback
+┌─────────────────────────────────────────────────────────────────────────┐
+│  Desktop Launchers (Windows BruiserAI.exe / BruiserSetup.exe / macOS)   │
+│  + Bundled Portable Node.js 22 Runtime (runtime/) + System Tray Icon    │
+└───────────────────────────────────┬─────────────────────────────────────┘
+                                    │
+┌───────────────────────────────────▼─────────────────────────────────────┐
+│  Express + WebSocket Server (server.ts, port 3000)                      │
+│  ├─ server/orchestrator.ts     Core bot engine, games, AutoMod, rules   │
+│  ├─ server/ai.ts               Gemini/Gemma, Vision, TTS, Ollama, OpenAI│
+│  ├─ server/db.ts               Node built-in SQLite (data/bruiser.db)   │
+│  ├─ server/utils/logic.ts      Pure testable logic & rate profiles      │
+│  ├─ server/updater.ts          GitHub Release prebuilt zip updater      │
+│  ├─ server/oauth.ts            Twitch, YouTube, TikTok OAuth + refresh  │
+│  └─ server/platforms/          twitchIrc, twitchEventSub, youtubeLive,  │
+│                                obsBridge (OBS v5 & Streamlabs), discord │
+└───────────────────────────────────┬─────────────────────────────────────┘
+                                    │ HTTP REST + /ws Broadcast
+┌───────────────────────────────────▼─────────────────────────────────────┐
+│  React 19 + Tailwind CSS v4 Frontend (src/)                             │
+│  ├─ Streamer Studio Dashboard  5 top tabs + segmented SectionSubNav     │
+│  ├─ OBS Browser Sources        /?overlay=all|avatar|subtitles|events|   │
+│  │                             poll|counters|goals|nowplaying           │
+│  └─ OBS Custom Browser Dock    /?dock=chat                              │
+└─────────────────────────────────────────────────────────────────────────┘
 ```
 
 ---
 
-## SQLite Database Schema (`server/db.ts`)
+## Data Persistence & Safety
 
-Bruiser AI uses Node 22's built-in `node:sqlite` (`DatabaseSync`) with `PRAGMA journal_mode = WAL` and `PRAGMA foreign_keys = ON`.
-
-| Table | Purpose | Primary Key |
-| --- | --- | --- |
-| `settings` | Stores `app_settings` JSON (`BruiserSettings`) with defaults merged on read. | `key` |
-| `oauth_connections` | Persists linked OAuth tokens, refresh tokens, usernames, and avatars by platform. | `platform` |
-| `viewers` | Tracks returning viewers, roles, loyalty points, message counts, and custom AI memory notes. | `(platform, user_id)` |
-| `custom_commands` | Stores streamer-defined `!commands` (`{user}`, `{channel}`, `{args}`), cooldowns, and usage counters. | `name` |
-| `rewards` | Stores redeemable loyalty rewards (`shoutout`, `tts`, `challenge`, `custom`). | `id` |
-| `chat_logs` | Stores chat history, bot responses, avatar expressions, token counts, and latencies. | `id` |
-| `ai_usage` | Telemetry log of every Gemini call (`model`, token counts, `latency_ms`, `success`, `error_message`). | `id` |
-
----
-
-## WebSocket Event Contract (`/ws`)
-
-Upon connection to `/ws`, the server sends a `state:sync` payload, then streams live `ServerWsEvent` frames:
-
-| Event `type` | Trigger | Payload Summary |
-| --- | --- | --- |
-| `state:sync` | Initial WebSocket connect | `settings`, `twitch`, `accounts`, `usage`, `avatarExpression`, `activeTrivia` |
-| `chat:message` | Viewer or bot message logged | `entry: ChatLogEntry` |
-| `avatar:state` | Thinking, speaking, or returning to idle | `expression`, optional `speakingText` |
-| `tts:audio` | Gemini TTS WAV clip generated | `audioBase64`, `mimeType`, `text`, `expression` |
-| `tts:speak` | Browser `speechSynthesis` fallback triggered | `text`, `expression` |
-| `overlay:event` | Trivia win, reward redemption, challenge, or test alert | `notification: OverlayNotification` |
-| `settings:updated` | Settings changed via UI or `!bruiser` command | `settings: BruiserSettings` |
-| `twitch:status` | Twitch IRC/OAuth state changed | `twitch: TwitchStatus` |
-| `accounts:status` | Any platform account/chat state changed | `accounts: PlatformAccountsStatus` |
-| `usage:updated` | AI request completed or failed | `usage: UsageSummary` |
-| `trivia:updated` | Trivia started or won | `trivia: ActiveTrivia | null` |
-| `ai:error` | Gemini request error | `message: string` |
-
----
-
-## Extending Bruiser AI with a New Platform Adapter
-
-All platform integrations implement `PlatformAdapter` from `server/platforms/twitchIrc.ts`:
-
-```ts
-export interface NormalizedChatMessage {
-  platform: PlatformId;
-  channel: string;
-  userId: string;
-  username: string;
-  displayName: string;
-  role: ViewerProfile['role'];
-  text: string;
-  replyFn: (replyText: string) => Promise<void>;
-}
-
-export interface PlatformAdapter {
-  readonly platform: PlatformId;
-  connect(): Promise<void>;
-  disconnect(): Promise<void>;
-  isConnected(): boolean;
-}
-```
-
-### Steps to Add Kick or TikTok Live Chat
-
-1. Create `server/platforms/kickLive.ts` implementing `PlatformAdapter`.
-2. Normalize incoming chat events into `NormalizedChatMessage` and pass them to `orchestrator.processIncomingMessage(msg)`.
-3. Implement `replyFn` to post messages back to the platform (respecting platform character limits).
-4. Add status helpers and connect/disconnect routes in `server.ts`, plus UI controls in `src/components/PlatformAccountsPanel.tsx`.
+- **SQLite (`node:sqlite`) at `data/bruiser.db`:** Anchored to `APP_ROOT_DIR` (or `BRUISER_APP_ROOT`) so Desktop shortcuts and updates always use the same database.
+  - Tables: `settings`, `oauth_connections`, `local_secrets`, `viewers` (includes `watch_minutes` & rank), `custom_commands`, `rewards`, `scheduled_timers`, `chat_logs`, `usage_logs`, `clips`, `overlay_layouts`, `obs_scene_rules`, `custom_sfx`, `twitch_reward_mappings`, `quotes`, `counters`, `stream_goals`, `automation_rules`, `song_queue`.
+  - Automatic WAL checkpoints, log retention pruning (`2,000` chat logs, `1,000` usage logs), and rolling backups in `data/backups/` before upgrades or on manual trigger.
+- **Credential Isolation:**
+  - Cloud API keys (`GEMINI_API_KEY`, `OPENAI_API_KEY`, OAuth client secrets) live exclusively in local `.env` (edited via `BruiserSetup.exe` / `Configure-Bruiser-AI.bat` or manually) — never exposed to the browser.
+  - Local integration secrets (OBS WebSocket password, Discord Webhook URL, Stream Deck token) live in SQLite `local_secrets` and are masked or kept server-side.
+- **In-App Updater Protection:**
+  - `server/updater.ts` downloads `bruiser-ai-prebuilt.zip` from GitHub Releases, validates entry paths against traversal, backs up SQLite, and protects `.env`, `data/`, `logs/`, `node_modules/`, and `runtime/` from ever being overwritten.
+- **Zero-Quota Stream-Bot Architecture:**
+  - All chat commands, AutoMod filters, Shield Mode, Predictions, Giveaways, Slots, Roulette, Heist, Duels, Scramble, Boss Raids, Polls, Quotes, Counters, Song Requests, Greetings, Shoutouts, Loyalty Ranks, Stream Goals, and Visual Automations execute locally with **zero AI API calls**, reserving your Gemini / Gemma 4 free-tier quota strictly for AI co-host replies, AI trivia generation, TTS, and on-demand Vision.

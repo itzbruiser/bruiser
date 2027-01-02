@@ -1,149 +1,108 @@
-# REST API & WebSocket Reference
+# Bruiser AI — API & WebSocket Reference (v0.6.0)
 
-All REST endpoints are served on the same origin as the dashboard (`http://localhost:3000` in local development).
+Bruiser AI serves its React studio, transparent OBS Browser Sources, OBS Custom Dock, REST API, and real-time WebSocket stream on **`http://localhost:3000`** (configurable via `PORT`).
 
----
-
-## Bootstrap & Settings
-
-### `GET /api/bootstrap`
-Returns the full initial studio state: `settings`, `twitch`, `accounts`, `chatLogs` (last 80), `commands`, `viewers` (top 50), `rewards`, `usage`, `usageLogs` (last 25), `activeTrivia`, and `avatarExpression`.
-
-### `GET /api/providers/status`
-Checks which AI providers are configured or reachable without returning any API keys:
-```json
-{
-  "geminiConfigured": true,
-  "openaiConfigured": false,
-  "ollamaAvailable": false,
-  "ollamaModels": [],
-  "ollamaBaseUrl": "http://127.0.0.1:11434"
-}
-```
-
-### `PUT /api/settings`
-Merges a partial `BruiserSettings` JSON body (including `aiProvider`: `'gemini' | 'ollama' | 'openai'`, `model` defaulting to `'gemma-4-26b-a4b-it'`, and `ollamaModel`) into SQLite and emits `settings:updated` to all WebSocket clients.
-
-### `GET /api/export/bundle`
-Downloads `bruiser-ai-config.json` containing current `settings`, `commands`, `rewards`, registered `oauthCallbacks`, and `obsOverlays` URLs.
+> All mutating `/api/*` endpoints enforce a same-origin `Origin` guard. Hotkey endpoints under `/api/hotkey/*` are restricted to loopback/private LAN + timing-safe webhook token.
 
 ---
 
-## Chat, TTS & Games
+## Core Studio & Settings
 
-### `POST /api/chat/send`
-Injects a simulated or streamer chat message through the full `BruiserOrchestrator` pipeline (and broadcasts any AI reply to connected Twitch/YouTube chats).
+| Method | Endpoint | Description |
+| :--- | :--- | :--- |
+| `GET` | `/api/bootstrap` | Full initial snapshot: settings, accounts, chat logs, commands, viewers, rewards, timers, clips, quotes, counters, goals, songs, automations, active games/polls/predictions/giveaways/heist, layouts, OBS status/rules, SFX, Discord status, pacing, usage |
+| `GET` / `PUT` | `/api/settings` | Read or update `BruiserSettings` (including `botName`, personality, AI provider/model, speech read filter `ttsReadMode`/`ttsReadCategories`/`ttsCooldownSec`, AutoMod, pacing, greetings, relay, Discord toggles) |
+| `GET` | `/api/providers/status` | Read-only configuration status for Gemini, OpenAI, and detected local Ollama models |
+| `GET` | `/api/pacing` | Live co-host pacing readout (effective cooldown, replies/min, replies/hr, backoff status) |
+| `GET` | `/api/diagnostics` | Plain-English system health checks, Node version, SQLite DB size, and backup summary |
+| `POST` | `/api/diagnostics/backup` | Create an immediate SQLite snapshot in `data/backups/` |
+| `GET` | `/api/export/bundle` | Download full JSON configuration backup |
+| `POST` | `/api/import/bundle` | Restore sanitized settings, commands, rewards, and timers from JSON backup |
+| `POST` | `/api/system/shutdown` | Loopback-only graceful server shutdown (`X-Requested-With: bruiser-shutdown`) |
 
-- **Body:**
-  ```json
-  {
-    "author": "Streamer",
-    "role": "broadcaster",
-    "text": "!bot what should we play next?",
-    "platform": "twitch"
-  }
-  ```
-- **Response:** `{ "ok": true }`
+## Chat, Co-Host & Vision
 
-### `DELETE /api/chat`
-Clears all rows in `chat_logs`.
+| Method | Endpoint | Description |
+| :--- | :--- | :--- |
+| `POST` | `/api/chat/send` | Process a simulated or dashboard chat message through AutoMod, commands, games, and AI |
+| `POST` | `/api/chat/say` | Speak directly as your co-host (`text`, `expression`, `broadcastToChat`) |
+| `DELETE` | `/api/chat` | Clear chat history |
+| `POST` | `/api/tts/test` | Synthesize a test phrase with current voice/style (returns Gemini audio or browser fallback flag) |
+| `POST` | `/api/vision/analyze` | Free-tier Gemini Vision reaction to an OBS scene screenshot (`useObs: true`) or uploaded base64 frame |
+| `POST` | `/api/modqueue/:id/approve` | Approve (and optionally edit) a queued AI reply when Mod Approval Mode is active |
+| `POST` | `/api/modqueue/:id/discard` | Discard a queued AI reply |
 
-### `POST /api/tts/test`
-Generates a test Gemini TTS WAV clip (`gemini-3.8-flash-lite-tts`, 20s timeout) using current `ttsVoice` and `ttsStyle`, emits `tts:audio` over WebSocket, and returns `{ audioBase64, mimeType }`. When Gemini TTS is unavailable or running without a Gemini key, emits `tts:speak` for browser `window.speechSynthesis` playback instead.
+## Games, Polls, Predictions & Giveaways
 
-- **Optional Body:** `{ "text": "Custom mic check phrase" }`
+| Method | Endpoint | Description |
+| :--- | :--- | :--- |
+| `POST` | `/api/games/trivia` | Start a new trivia round |
+| `POST` | `/api/games/trivia/hint` | Reveal a spoiler-safe trivia hint |
+| `POST` | `/api/games/trivia/end` | End the active trivia round |
+| `POST` | `/api/games/event` | Trigger a random hype/banter chat event |
+| `POST` | `/api/games/scramble` | Start a Word Scramble round |
+| `POST` | `/api/games/boss` | Start a Co-Op Boss Raid (`bossName`, `maxHp`) |
+| `POST` | `/api/polls` / `/api/polls/end` | Start or close a live chat poll |
+| `POST` | `/api/predictions` | Start a 2-option point-betting prediction (`question`, `option1`, `option2`) |
+| `POST` | `/api/predictions/lock` | Lock open prediction bets |
+| `POST` | `/api/predictions/resolve` | Pay winners proportionally (`{ winner: 1 \| 2 }`) |
+| `POST` | `/api/predictions/cancel` | Cancel active prediction and refund all wagers |
+| `POST` | `/api/giveaways` | Open a chat raffle (`title`, `keyword`, `subLuckMultiplier`) |
+| `POST` | `/api/giveaways/draw` | Draw (or re-roll) a weighted giveaway winner |
+| `POST` | `/api/giveaways/end` | Close the active giveaway |
 
-### `POST /api/games/trivia`
-Generates a live AI trivia question (`ActiveTrivia`), announces it in chat/TTS, and pushes an overlay notification.
+## Community Data: Quotes, Counters, Songs, Goals & Automations
 
-### `POST /api/games/event`
-Triggers a spontaneous 60-second AI chat challenge/event and pushes an overlay notification.
+| Method | Endpoint | Description |
+| :--- | :--- | :--- |
+| `GET` / `POST` / `DELETE` | `/api/quotes`, `/api/quotes/:id` | List, add, or delete stream quotes |
+| `GET` / `POST` / `DELETE` | `/api/counters`, `/api/counters/:name` | List, increment/set (`delta` or `value`), or delete live stream counters |
+| `GET` / `POST` / `DELETE` | `/api/songs`, `/api/songs/skip` | List, queue, skip, or clear Song Requests |
+| `GET` / `POST` / `DELETE` | `/api/goals`, `/api/goals/:id` | Manage draggable OBS Stream Goal Bars |
+| `GET` / `POST` / `DELETE` | `/api/automations`, `/api/automations/:id`, `/api/automations/:id/test` | CRUD and 1-click Test Fire for Visual Automation Rules |
+| `GET` / `PATCH` | `/api/viewers`, `/api/viewers/:platform/:userId` | List viewers (including loyalty `rank` and `watchMinutes`) or edit points/memory notes |
+| `GET` / `POST` / `PATCH` / `DELETE` | `/api/rewards`, `/api/rewards/:id` | Manage custom `!redeem` channel rewards |
+| `GET` / `POST` / `DELETE` | `/api/commands`, `/api/commands/:name` | Manage custom chat commands |
+| `GET` / `POST` / `PATCH` / `DELETE` | `/api/timers`, `/api/timers/:id` | Manage scheduled chat timers |
+| `GET` / `POST` / `DELETE` | `/api/sfx`, `/api/sfx/play`, `/api/sfx/:id` | Play built-in or uploaded custom sound effects |
 
-### `POST /api/overlay/test`
-Pushes a test notification to OBS overlay clients (`?overlay=all|events|subtitles|avatar`) and cycles avatar expression to `hyped` for 4 seconds.
+## OBS Studio, Streamlabs & Overlay Layouts
 
-- **Optional Body:** `{ "title": "Co-Host Alert", "detail": "...", "kind": "event" }`
+| Method | Endpoint | Description |
+| :--- | :--- | :--- |
+| `GET` / `POST` / `PUT` / `DELETE` | `/api/layouts`, `/api/layouts/:id`, `/api/layouts/:id/activate` | Manage named 16:9 overlay layouts |
+| `POST` | `/api/overlay/test` | Broadcast a preview expression/subtitle to connected OBS overlays |
+| `POST` | `/api/obs/connect` / `/api/obs/disconnect` | Connect or disconnect OBS WebSocket v5 / Streamlabs Remote Control |
+| `POST` | `/api/obs/scene` / `/api/obs/record-toggle` / `/api/obs/replay-buffer` | Switch scenes, toggle recording, or save Replay Buffer |
+| `GET` | `/api/obs/scene-items` | List sources in the current OBS scene |
+| `POST` | `/api/obs/source-visibility` | Show/hide an OBS scene item (supports optional `durationSec` timed pop-up) |
+| `POST` | `/api/obs/filter-toggle` | Enable/disable a filter on an OBS source or camera |
+| `POST` | `/api/obs/add-overlay-source` | 1-click insert `1920×1080` Bruiser AI Browser Source into current OBS scene |
+| `GET` | `/api/obs/scene-collection` | Download ready-to-import `Bruiser-AI-OBS-Scene-Collection.json` |
+| `POST` / `DELETE` | `/api/obs/rules`, `/api/obs/rules/:id` | Manage automatic OBS scene rules |
 
----
+## Platforms, Moderation, Discord & Stream Deck Hotkeys
 
-## Commands, Viewers, Rewards & Telemetry
-
-### `GET /api/commands`
-Lists all custom commands ordered alphabetically.
-
-### `POST /api/commands`
-Creates or updates a custom command.
-- **Body:** `{ "name": "discord", "response": "Join the squad, {user}!", "cooldownSec": 10, "enabled": true }`
-
-### `DELETE /api/commands/:name`
-Deletes a custom command. Returns `{ "deleted": true | false }`.
-
-### `GET /api/viewers`
-Lists up to 100 viewer profiles sorted by loyalty points and message count.
-
-### `PATCH /api/viewers/:platform/:userId`
-Updates a viewer's AI memory `notes` and optionally adjusts `points`.
-- **Body:** `{ "notes": "Plays healer main, loves Elden Ring", "points": 500 }`
-
-### `GET /api/rewards`
-Lists all loyalty rewards ordered by cost.
-
-### `POST /api/rewards`
-Creates a custom viewer reward.
-- **Body:** `{ "title": "Hydration Check", "cost": 150, "description": "...", "type": "challenge" }`
-
-### `DELETE /api/rewards/:id`
-Deletes a reward by numeric ID. Returns `{ "deleted": true | false }`.
-
-### `GET /api/usage`
-Returns `{ summary: UsageSummary, logs: UsageLogEntry[] }` for Gemini API token and latency tracking.
-
----
-
-## Platform Connections & OAuth 2.0
-
-### `GET /api/auth/status`
-Returns `{ twitch, youtube, tiktok }` account and live chat connection statuses.
-
-### `GET /api/auth/twitch/url` · `GET /api/auth/youtube/url` · `GET /api/auth/tiktok/url`
-Generates a CSRF-protected authorization URL (`{ "url": "https://..." }`) and sets the `HttpOnly`, `Secure`, `SameSite=None` `oauth_state_nonce` cookie. Returns `400` if required developer credentials are missing from environment variables.
-
-### `GET /auth/callback` · `GET /auth/callback/youtube` · `GET /auth/callback/tiktok`
-OAuth redirect endpoints. Validates `state` against the nonce cookie, exchanges `code` for tokens (with PKCE `code_verifier` for TikTok), stores the profile in `oauth_connections`, auto-connects Twitch IRC if applicable, and posts `OAUTH_AUTH_SUCCESS` or `OAUTH_AUTH_ERROR` back to `window.opener`.
-
-### `POST /api/auth/logout`
-Disconnects chat and removes stored OAuth tokens for a platform.
-- **Body:** `{ "platform": "twitch" | "youtube" | "tiktok" }`
-
-### `POST /api/twitch/irc`
-Connects or disconnects Twitch IRC (`authenticated` if OAuth is linked, or anonymous `justinfan` `readonly` mode if no OAuth session exists).
-- **Body:** `{ "action": "connect" | "disconnect", "channel": "channelname" }`
-
-### `POST /api/youtube/chat`
-Connects or disconnects YouTube Live Chat polling/posting (requires YouTube OAuth).
-- **Body:** `{ "action": "connect" | "disconnect", "videoId": "optional_url_or_video_id" }`
-
-### `POST /api/youtube/link`
-Saves a YouTube stream URL/ID without OAuth and resolves stream metadata via YouTube `oembed` when a valid official YouTube URL (`youtube.com`, `www.youtube.com`, `m.youtube.com`, or `youtu.be` over `http:`/`https:`) is provided (`5s` timeout).
-- **Body:** `{ "channelOrUrl": "https://www.youtube.com/watch?v=..." }`
-
-### `POST /api/tiktok/link`
-Saves a creator `@handle` in settings.
-- **Body:** `{ "handle": "@creator" }`
+| Method | Endpoint | Description |
+| :--- | :--- | :--- |
+| `POST` | `/api/moderation/shield` | Toggle Anti-Raid Shield Mode (local AutoMod + Twitch Helix Shield Mode) |
+| `POST` | `/api/shoutout` | Fire a `!so` shoutout with Twitch Helix lookup and OBS Shoutout card |
+| `POST` | `/api/twitch/sync-channel` | Pull live Twitch stream title & game into AI context |
+| `POST` | `/api/twitch/channel-info` | Push updated stream `title` and `game` live to Twitch |
+| `POST` | `/api/twitch/clip` | Create a 30-second Twitch clip (`GET /api/clips` lists history) |
+| `GET` / `POST` / `DELETE` | `/api/twitch/channel-points`, `/api/twitch/reward-mappings` | Sync Twitch Channel Points & map actions |
+| `POST` | `/api/discord/webhook` / `/api/discord/test` | Save Discord Webhook URL to `local_secrets` or send test embed |
+| `GET` | `/api/stream/status` / `/api/stream/recap` | Live stream status and post-stream recap metrics |
+| `ALL` | `/api/hotkey/:action?token=<token>` | Local Stream Deck / Touch Portal trigger (`clip`, `toggle-mute`, `replay`, `record`, `scene`, `layout`, `sfx`, `trivia`, `scramble`, `boss`, `vision`, `say`) |
+| `POST` | `/api/hotkey/rotate` | Rotate local hotkey webhook token |
+| `GET` / `POST` | `/api/update/check` / `/api/update/apply` | Check GitHub Releases & apply prebuilt in-app update |
 
 ---
 
-## Updates & Releases
+## WebSocket Events (`/ws`)
 
-### `GET /api/update/check`
-Checks the latest GitHub Release on `https://github.com/itzbruiser/bruiser`, compares it against `package.json`'s version, checks whether a pre-built `.zip` asset is attached, and returns patch notes (falling back to local `PATCH_NOTES.md` if no GitHub Release exists yet or GitHub is unreachable).
-
-### `POST /api/update/apply`
-Downloads the latest pre-built release bundle (`bruiser-ai-prebuilt.zip`) from the pinned GitHub repository (`itzbruiser/bruiser`), validates all paths and size limits, safely replaces app files and `dist/` while preserving `.env*`, `data/`, `logs/`, `node_modules/`, and `.git/`, runs `npm install` only if dependencies changed, and triggers a clean restart (automatic when running under `Start-Bruiser-AI.bat`). Disabled on managed cloud containers (`K_SERVICE`). Requires same-origin verification or `X-Requested-With: bruiser-updater`.
-
----
-
-## WebSocket Endpoint
-
-- **URL:** `ws://<host>/ws` (or `wss://<host>/ws` over HTTPS)
-- **Direction:** Server-to-client broadcast stream (`ServerWsEvent` JSON frames).
+Every dashboard tab, OBS Browser Source, and OBS Custom Dock connects to `ws://localhost:3000/ws` and receives live JSON events:
+- `state:sync`, `settings:updated`, `accounts:status`, `layout:updated`, `obs:status`, `stream:status`, `pacing:updated`
+- `chat:message`, `avatar:state`, `tts:audio`, `tts:speak` (with `audience`, `category`, `privateStreamerOnly`), `sfx:play`, `overlay:event`, `shoutout:show`
+- `trivia:updated`, `poll:updated`, `scramble:updated`, `boss:updated`, `prediction:updated`, `giveaway:updated`, `heist:updated`
+- `counters:updated`, `goals:updated`, `songs:updated`, `modqueue:updated`, `clip:created`, `usage:updated`, `ai:error`
