@@ -800,5 +800,200 @@ test('BruiserOrchestrator filters and tags TTS events according to ttsReadMode, 
   }
 });
 
+test('BruiserOrchestrator strips repeated inline and multiline emotion tags before chat and TTS', async () => {
+  const originalSettings = db.getSettings();
+  const originalGeminiKey = process.env['GEMINI_API_KEY'];
+  delete process.env['GEMINI_API_KEY'];
 
+  const orch = new BruiserOrchestrator();
+  const events: ServerWsEvent[] = [];
+  const replies: string[] = [];
+  const unsub = orch.subscribe((ev) => events.push(ev));
 
+  try {
+    db.updateSettings({
+      ttsEnabled: true,
+      emergencyMuted: false,
+      ttsReadMode: 'everything',
+      ttsCooldownSec: 0,
+    });
+
+    await orch.sayAsBruiser({
+      channel: 'tag_clean_room',
+      text: '[SPEAKING] Line one.\n[SPEAKING] Line two! [HYPED] Go!',
+      expression: 'speaking',
+      replyFn: async (t: string) => {
+        replies.push(t);
+      },
+    });
+
+    assert.equal(replies.length, 1);
+    assert.equal(replies[0].includes('['), false);
+    assert.ok(replies[0].includes('Line one.'));
+    assert.ok(replies[0].includes('Line two!'));
+    const tts = events.find((e) => e.type === 'tts:speak');
+    assert.ok(tts && !tts.text.includes('[SPEAKING]') && !tts.text.includes('[HYPED]'));
+  } finally {
+    unsub();
+    if (originalGeminiKey === undefined) {
+      delete process.env['GEMINI_API_KEY'];
+    } else {
+      process.env['GEMINI_API_KEY'] = originalGeminiKey;
+    }
+    db.updateSettings(originalSettings);
+  }
+});
+
+test('buildObsSceneCollectionJson supports 2560x1440 browser source dimensions and defaults to 1920x1080', () => {
+  const scene1440 = buildObsSceneCollectionJson('http://localhost:3000', 'Nova', 2560, 1440);
+  const sources1440 = scene1440['sources'] as Array<{ id?: string; settings?: { width?: number; height?: number } }>;
+  const browser1440 = sources1440.find((s) => s.id === 'browser_source');
+  assert.ok(browser1440);
+  assert.equal(browser1440.settings?.width, 2560);
+  assert.equal(browser1440.settings?.height, 1440);
+
+  const sceneDefault = buildObsSceneCollectionJson('http://localhost:3000', 'Nova', 1234, 567);
+  const sourcesDefault = sceneDefault['sources'] as Array<{ id?: string; settings?: { width?: number; height?: number } }>;
+  const browserDefault = sourcesDefault.find((s) => s.id === 'browser_source');
+  assert.ok(browserDefault);
+  assert.equal(browserDefault.settings?.width, 1920);
+  assert.equal(browserDefault.settings?.height, 1080);
+});
+
+test('BruiserOrchestrator supports ending Word Scramble, Boss Raid, and cancelling Heist with refunds', async () => {
+  const originalSettings = db.getSettings();
+  const orch = new BruiserOrchestrator();
+  const replies: string[] = [];
+  const replyFn = async (t: string) => {
+    replies.push(t);
+  };
+  const uid = `refund_raider_${Date.now()}`;
+
+  try {
+    db.updateSettings({ ttsEnabled: false, aiEnabled: false, pointsPerMessage: 1 });
+    const ppm = db.getSettings().pointsPerMessage;
+
+    // End Word Scramble reveals answer and clears active state
+    const scramble = await orch.startScrambleRound('end_room', replyFn);
+    const endedScramble = await orch.endScrambleRound('end_room', replyFn, true);
+    assert.equal(endedScramble?.answer, scramble.answer);
+    assert.equal(orch.getActiveScramble(), null);
+    assert.ok(replies.some((r) => r.includes(scramble.answer)));
+
+    // End Boss Raid clears active state
+    await orch.startBossRaid('end_room', replyFn, 'Cancel Dragon', 300);
+    const endedBoss = await orch.endBossRaid('end_room', replyFn);
+    assert.equal(endedBoss?.bossName, 'Cancel Dragon');
+    assert.equal(orch.getActiveBoss(), null);
+    assert.ok(replies.some((r) => r.includes('retreated')));
+
+    // Cancel Heist refunds wagered points to participants
+    db.upsertViewerActivity({
+      platform: 'twitch',
+      userId: uid,
+      username: uid,
+      displayName: 'RefundRaider',
+      role: 'viewer',
+      pointsDelta: 500,
+    });
+    const beforePts = db.getViewer('twitch', uid)?.points ?? 0;
+    await orch.processIncomingMessage({
+      platform: 'twitch',
+      channel: 'end_room',
+      userId: uid,
+      username: uid,
+      displayName: 'RefundRaider',
+      role: 'viewer',
+      text: '!heist 120',
+      replyFn,
+    });
+    assert.equal(db.getViewer('twitch', uid)?.points, beforePts + ppm - 120);
+    const cancelRes = await orch.cancelHeist('end_room', replyFn);
+    assert.equal(cancelRes?.refundedCount, 1);
+    assert.equal(cancelRes?.refundedTotal, 120);
+    assert.equal(orch.getActiveHeist(), null);
+    assert.equal(db.getViewer('twitch', uid)?.points, beforePts + ppm);
+  } finally {
+    db.updateSettings(originalSettings);
+  }
+});
+
+test('BruiserOrchestrator runs interactive chat challenges and refundable reward challenges', async () => {
+  const originalSettings = db.getSettings();
+  const orch = new BruiserOrchestrator();
+  const replies: string[] = [];
+  const replyFn = async (t: string) => {
+    replies.push(t);
+  };
+  const suffix = Date.now();
+  const playerId = `challenge_player_${suffix}`;
+  const rewardTitle = `TestDare_${suffix}`;
+
+  const createdReward = db.createReward({
+    title: rewardTitle,
+    cost: 150,
+    description: 'Do a quick celebratory emote on cam',
+    type: 'challenge',
+    enabled: true,
+  });
+
+  try {
+    db.updateSettings({ ttsEnabled: false, aiEnabled: false, pointsPerMessage: 1 });
+    const ppm = db.getSettings().pointsPerMessage;
+    db.upsertViewerActivity({
+      platform: 'twitch',
+      userId: playerId,
+      username: playerId,
+      displayName: 'Challenger',
+      role: 'viewer',
+      pointsDelta: 500,
+    });
+
+    // 1. Trigger interactive chat challenge & satisfy exact response until completion
+    const challenge = await orch.triggerRandomEvent('challenge_room', replyFn);
+    assert.equal(challenge.kind, 'chat');
+    assert.ok(challenge.expectedResponse.length > 0);
+    const ptsBeforeWin = db.getViewer('twitch', playerId)?.points ?? 0;
+
+    for (let i = 0; i < challenge.goalCount; i += 1) {
+      await orch.processIncomingMessage({
+        platform: 'twitch',
+        channel: 'challenge_room',
+        userId: playerId,
+        username: playerId,
+        displayName: 'Challenger',
+        role: 'viewer',
+        text: challenge.expectedResponse,
+        replyFn,
+      });
+    }
+    assert.equal(orch.getActiveChallenge()?.status, 'completed');
+    assert.equal(orch.getActiveChallenge()?.completedBy, 'Challenger');
+    assert.ok((db.getViewer('twitch', playerId)?.points ?? 0) >= ptsBeforeWin + challenge.rewardPoints);
+
+    // 2. Redeem challenge reward -> creates active reward challenge -> cancel & refund restores points
+    const ptsBeforeRedeem = db.getViewer('twitch', playerId)?.points ?? 0;
+    await orch.processIncomingMessage({
+      platform: 'twitch',
+      channel: 'challenge_room',
+      userId: playerId,
+      username: playerId,
+      displayName: 'Challenger',
+      role: 'viewer',
+      text: `!redeem ${rewardTitle}`,
+      replyFn,
+    });
+    assert.equal(orch.getActiveChallenge()?.kind, 'reward');
+    assert.equal(orch.getActiveChallenge()?.refundCost, 150);
+    assert.equal(db.getViewer('twitch', playerId)?.points, ptsBeforeRedeem + ppm - 150);
+
+    const refund = await orch.cancelOrRefundChallenge('challenge_room', replyFn);
+    assert.equal(refund?.refunded, true);
+    assert.equal(refund?.amount, 150);
+    assert.equal(orch.getActiveChallenge(), null);
+    assert.equal(db.getViewer('twitch', playerId)?.points, ptsBeforeRedeem + ppm);
+  } finally {
+    db.deleteReward(createdReward.id);
+    db.updateSettings(originalSettings);
+  }
+});

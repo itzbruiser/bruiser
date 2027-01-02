@@ -1,4 +1,4 @@
-# Bruiser AI — API & WebSocket Reference (v0.6.0)
+# Bruiser AI — API & WebSocket Reference (v0.6.1)
 
 Bruiser AI serves its React studio, transparent OBS Browser Sources, OBS Custom Dock, REST API, and real-time WebSocket stream on **`http://localhost:3000`** (configurable via `PORT`).
 
@@ -10,7 +10,7 @@ Bruiser AI serves its React studio, transparent OBS Browser Sources, OBS Custom 
 
 | Method | Endpoint | Description |
 | :--- | :--- | :--- |
-| `GET` | `/api/bootstrap` | Full initial snapshot: settings, accounts, chat logs, commands, viewers, rewards, timers, clips, quotes, counters, goals, songs, automations, active games/polls/predictions/giveaways/heist, layouts, OBS status/rules, SFX, Discord status, pacing, usage |
+| `GET` | `/api/bootstrap` | Full initial snapshot: settings, accounts, chat logs, commands, viewers, rewards, timers, clips, quotes, counters, goals, songs, automations, active games/challenges/polls/predictions/giveaways/heist, layouts, OBS status/rules, SFX, Discord status, pacing, usage |
 | `GET` / `PUT` | `/api/settings` | Read or update `BruiserSettings` (including `botName`, personality, AI provider/model, speech read filter `ttsReadMode`/`ttsReadCategories`/`ttsCooldownSec`, AutoMod, pacing, greetings, relay, Discord toggles) |
 | `GET` | `/api/providers/status` | Read-only configuration status for Gemini, OpenAI, and detected local Ollama models |
 | `GET` | `/api/pacing` | Live co-host pacing readout (effective cooldown, replies/min, replies/hr, backoff status) |
@@ -39,15 +39,18 @@ Bruiser AI serves its React studio, transparent OBS Browser Sources, OBS Custom 
 | `POST` | `/api/games/trivia` | Start a new trivia round |
 | `POST` | `/api/games/trivia/hint` | Reveal a spoiler-safe trivia hint |
 | `POST` | `/api/games/trivia/end` | End the active trivia round |
-| `POST` | `/api/games/event` | Trigger a random hype/banter chat event |
-| `POST` | `/api/games/scramble` | Start a Word Scramble round |
-| `POST` | `/api/games/boss` | Start a Co-Op Boss Raid (`bossName`, `maxHp`) |
+| `POST` | `/api/games/event` | Start an interactive chat challenge with exact expected response and automatic point payout |
+| `POST` | `/api/games/challenge/complete` | Mark the active chat or reward challenge completed |
+| `POST` | `/api/games/challenge/cancel` | End the active challenge (and refund redeemed viewer points for reward challenges) |
+| `POST` | `/api/games/scramble` / `/api/games/scramble/end` | Start or end a Word Scramble round (reveals answer when ended) |
+| `POST` | `/api/games/boss` / `/api/games/boss/end` | Start or end a Co-Op Boss Raid (`bossName`, `maxHp`) |
+| `POST` | `/api/games/heist/end` | Cancel a recruiting Heist and refund wagered points |
 | `POST` | `/api/polls` / `/api/polls/end` | Start or close a live chat poll |
-| `POST` | `/api/predictions` | Start a 2-option point-betting prediction (`question`, `option1`, `option2`) |
+| `POST` | `/api/predictions/start` | Start a 2-option point-betting prediction (`question`, `option1`, `option2`) |
 | `POST` | `/api/predictions/lock` | Lock open prediction bets |
-| `POST` | `/api/predictions/resolve` | Pay winners proportionally (`{ winner: 1 \| 2 }`) |
+| `POST` | `/api/predictions/resolve` | Pay winners proportionally (`{ winnerOptionId: 1 \| 2 }`, also accepts `winner`) |
 | `POST` | `/api/predictions/cancel` | Cancel active prediction and refund all wagers |
-| `POST` | `/api/giveaways` | Open a chat raffle (`title`, `keyword`, `subLuckMultiplier`) |
+| `POST` | `/api/giveaways/start` | Open a chat raffle (`title`, `keyword`, `subLuckMultiplier`) |
 | `POST` | `/api/giveaways/draw` | Draw (or re-roll) a weighted giveaway winner |
 | `POST` | `/api/giveaways/end` | Close the active giveaway |
 
@@ -57,7 +60,7 @@ Bruiser AI serves its React studio, transparent OBS Browser Sources, OBS Custom 
 | :--- | :--- | :--- |
 | `GET` / `POST` / `DELETE` | `/api/quotes`, `/api/quotes/:id` | List, add, or delete stream quotes |
 | `GET` / `POST` / `DELETE` | `/api/counters`, `/api/counters/:name` | List, increment/set (`delta` or `value`), or delete live stream counters |
-| `GET` / `POST` / `DELETE` | `/api/songs`, `/api/songs/skip` | List, queue, skip, or clear Song Requests |
+| `GET` / `POST` / `DELETE` | `/api/songs`, `/api/songs/skip`, `/api/songs/clear` | List, queue, skip, or clear Song Requests |
 | `GET` / `POST` / `DELETE` | `/api/goals`, `/api/goals/:id` | Manage draggable OBS Stream Goal Bars |
 | `GET` / `POST` / `DELETE` | `/api/automations`, `/api/automations/:id`, `/api/automations/:id/test` | CRUD and 1-click Test Fire for Visual Automation Rules |
 | `GET` / `PATCH` | `/api/viewers`, `/api/viewers/:platform/:userId` | List viewers (including loyalty `rank` and `watchMinutes`) or edit points/memory notes |
@@ -77,8 +80,8 @@ Bruiser AI serves its React studio, transparent OBS Browser Sources, OBS Custom 
 | `GET` | `/api/obs/scene-items` | List sources in the current OBS scene |
 | `POST` | `/api/obs/source-visibility` | Show/hide an OBS scene item (supports optional `durationSec` timed pop-up) |
 | `POST` | `/api/obs/filter-toggle` | Enable/disable a filter on an OBS source or camera |
-| `POST` | `/api/obs/add-overlay-source` | 1-click insert `1920×1080` Bruiser AI Browser Source into current OBS scene |
-| `GET` | `/api/obs/scene-collection` | Download ready-to-import `Bruiser-AI-OBS-Scene-Collection.json` |
+| `POST` | `/api/obs/add-overlay-source` | 1-click insert `1920×1080` or `2560×1440` Bruiser AI Browser Source into current OBS scene (optional `{ width, height }`) |
+| `GET` | `/api/obs/scene-collection` | Download ready-to-import `Bruiser-AI-OBS-Scene-Collection.json` (supports `?res=1440p` for `2560×1440`) |
 | `POST` / `DELETE` | `/api/obs/rules`, `/api/obs/rules/:id` | Manage automatic OBS scene rules |
 
 ## Platforms, Moderation, Discord & Stream Deck Hotkeys
@@ -104,5 +107,5 @@ Bruiser AI serves its React studio, transparent OBS Browser Sources, OBS Custom 
 Every dashboard tab, OBS Browser Source, and OBS Custom Dock connects to `ws://localhost:3000/ws` and receives live JSON events:
 - `state:sync`, `settings:updated`, `accounts:status`, `layout:updated`, `obs:status`, `stream:status`, `pacing:updated`
 - `chat:message`, `avatar:state`, `tts:audio`, `tts:speak` (with `audience`, `category`, `privateStreamerOnly`), `sfx:play`, `overlay:event`, `shoutout:show`
-- `trivia:updated`, `poll:updated`, `scramble:updated`, `boss:updated`, `prediction:updated`, `giveaway:updated`, `heist:updated`
+- `trivia:updated`, `poll:updated`, `scramble:updated`, `boss:updated`, `prediction:updated`, `giveaway:updated`, `heist:updated`, `challenge:updated`
 - `counters:updated`, `goals:updated`, `songs:updated`, `modqueue:updated`, `clip:created`, `usage:updated`, `ai:error`

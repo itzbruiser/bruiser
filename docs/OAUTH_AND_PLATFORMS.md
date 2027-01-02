@@ -1,4 +1,4 @@
-# OAuth, Platform Linking & Discord Setup (v0.6.0)
+# OAuth, Platform Linking & Discord Setup (v0.6.1)
 
 Bruiser AI keeps all linked accounts saved in your local SQLite database (`data/bruiser.db`) and automatically refreshes OAuth tokens in the background so your connections persist across restarts and app updates.
 

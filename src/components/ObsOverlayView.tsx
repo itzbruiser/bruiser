@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { BarChart3, Bell, Flame, Mic, Music, Skull, Target, TrendingUp } from 'lucide-react';
 import {
+  BASE_OVERLAY_HEIGHT,
+  BASE_OVERLAY_WIDTH,
   DEFAULT_OVERLAY_LAYOUTS,
+  computeStageTransform,
   getBrowserVoiceParams,
   shouldPlayAudioOnTarget,
 } from '../../server/utils/logic.ts';
@@ -99,6 +102,11 @@ export function ObsOverlayView({ mode }: { mode: OverlayMode }) {
   const [activeShoutout, setActiveShoutout] = useState<ShoutoutCard | null>(null);
   const [isSpeakingAudio, setIsSpeakingAudio] = useState(false);
   const [audioLevel, setAudioLevel] = useState(0);
+  const [viewport, setViewport] = useState<{ w: number; h: number }>(() =>
+    typeof window !== 'undefined'
+      ? { w: window.innerWidth, h: window.innerHeight }
+      : { w: BASE_OVERLAY_WIDTH, h: BASE_OVERLAY_HEIGHT },
+  );
 
   const settingsRef = useRef<BruiserSettings | null>(null);
   settingsRef.current = settings;
@@ -118,7 +126,12 @@ export function ObsOverlayView({ mode }: { mode: OverlayMode }) {
   useEffect(() => {
     document.documentElement.classList.add('obs-transparent');
     document.body.classList.add('obs-transparent');
+    const handleResize = () => {
+      setViewport({ w: window.innerWidth, h: window.innerHeight });
+    };
+    window.addEventListener('resize', handleResize);
     return () => {
+      window.removeEventListener('resize', handleResize);
       document.documentElement.classList.remove('obs-transparent');
       document.body.classList.remove('obs-transparent');
     };
@@ -528,8 +541,27 @@ export function ObsOverlayView({ mode }: { mode: OverlayMode }) {
     ? activePrediction.options.reduce((sum, o) => sum + o.totalPoints, 0)
     : 0;
 
+  const stageTransform = computeStageTransform({
+    viewportWidth: viewport.w,
+    viewportHeight: viewport.h,
+    baseWidth: BASE_OVERLAY_WIDTH,
+    baseHeight: BASE_OVERLAY_HEIGHT,
+  });
+
   return (
     <div className="relative w-screen h-screen bg-transparent overflow-hidden select-none pointer-events-none">
+      <div
+        data-testid="obs-canonical-stage"
+        style={{
+          position: 'absolute',
+          left: `${stageTransform.offsetX}px`,
+          top: `${stageTransform.offsetY}px`,
+          width: `${BASE_OVERLAY_WIDTH}px`,
+          height: `${BASE_OVERLAY_HEIGHT}px`,
+          transform: `scale(${stageTransform.scale})`,
+          transformOrigin: 'top left',
+        }}
+      >
       {/* Avatar Widget */}
       {showAvatar && (
         <div
@@ -875,6 +907,7 @@ export function ObsOverlayView({ mode }: { mode: OverlayMode }) {
           })}
         </div>
       )}
+      </div>
     </div>
   );
 }

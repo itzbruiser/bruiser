@@ -5,7 +5,7 @@ Bruiser AI reads the latest release notes automatically inside the dashboard und
 
 ---
 
-## Unreleased
+## 0.6.1 - 2027-01-01
 
 ### Added
 - **Speech Audience & Selective Read Filter:** Added a 1-click **Read Mode** button and popover right in the **Live Studio** toolbar (and mirrored in **Personality & Voice → Voice, TTS & Mic**) so broadcasters can switch instantaneously between:
@@ -16,6 +16,13 @@ Bruiser AI reads the latest release notes automatically inside the dashboard und
 
 ### Fixed
 - **Windows `.exe` Release Build (`release.yml`):** Fixed a C# 5 compiler incompatibility in `BruiserSetup.cs` that caused the Windows installer build job to fail on `.NET Framework` `csc.exe`, re-encoded `scripts/bruiser-icon.ico` as a native multi-resolution 32-bit DIB icon (`16×16`, `32×32`, `48×48`), hardened PowerShell staging/Inno Setup lookup, and upgraded GitHub Actions (`checkout`, `setup-node`, `upload-artifact`, `download-artifact`, `action-gh-release`) to Node.js 24 versions to eliminate deprecation warnings.
+- **Emotion Tag Cleanup:** Fixed an issue where repeated or multiline avatar emotion tags (such as `[SPEAKING]`) could appear verbatim in chat messages and be read aloud by TTS.
+- **1:1 OBS Overlay Scaling (`1080p` & `1440p`):** Fixed a scaling mismatch between the **Stage Editor** preview and live OBS Browser Sources by rendering all 7 overlay widgets on a canonical `1920×1080` stage that scales uniformly across the editor preview, `1920×1080`, and `2560×1440`. Added a **`1080p` / `1440p`** target resolution switcher with exact pixel coordinate/width readouts (`px`) and automatic `2560×1440` sizing for **Add Overlay to Current Scene** and **OBS Scene Pack** downloads.
+- **Predictions, Giveaways, Shoutouts, Counters & API Sync Fixes:** Fixed route and payload mismatches that blocked starting or resolving **Predictions**, opening **Giveaways**, clearing the **Song Queue**, firing **Shoutouts**, incrementing **Live Counters**, toggling **Shield Mode**, pushing **Twitch Title/Game**, and saving/testing **Discord Webhooks**. Added visible error banners on game, prediction, and giveaway actions.
+- **Rebuilt All 7 Soundboard SFX:** Re-engineered all 7 built-in Web Audio soundboard effects (`Rimshot`, `Airhorn`, `Victory Fanfare`, `Wrong Buzzer`, `Camera Shutter`, `Alert Chime`, and `Drumroll`) with dedicated multi-layer synthesis and a master dynamics compressor so each sounds unmistakable and clean.
+- **Faster 15-Second API Timeout Recovery:** Lowered AI and TTS request timeouts from `25s`/`20s` to `15s` with clear timeout recovery messaging so stalled calls reset quickly for the next message.
+- **End Round / Cancel & Refund Controls:** Added **End Round** for Word Scramble, **End Raid** for Boss Raids, **Cancel & Refund** for recruiting Heists, and matching moderator chat commands (`!endscramble`, `!scramble end`, `!endboss`, `!boss end`, `!endheist`, `!endchallenge`, `!done`).
+- **Interactive Chat & Reward Challenges:** Replaced open-ended challenge prompts with trackable interactive chat challenges (with exact chat instructions, live progress counters, and automatic point payouts) and added **Mark Complete** / **Refund Points** tracking for `!redeem` challenge rewards.
 
 ---
 

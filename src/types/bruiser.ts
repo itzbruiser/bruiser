@@ -228,6 +228,28 @@ export interface ActiveBossRaid {
   defeated: boolean;
 }
 
+export interface ActiveChallenge {
+  id: string;
+  kind: 'chat' | 'reward';
+  title: string;
+  prompt: string;
+  /** Exact chat phrase/command viewers type to participate or win (e.g. "GOAT", "!done", "42"). */
+  expectedResponse: string;
+  /** Number of matching responses needed (1 = first-to-type wins, >1 = community goal). */
+  goalCount: number;
+  progressCount: number;
+  participants: string[];
+  rewardPoints: number;
+  /** Set when redeemed by a specific viewer via !redeem so streamer can complete or refund points. */
+  viewerPlatform?: PlatformId;
+  viewerUserId?: string;
+  viewerDisplayName?: string;
+  refundCost?: number;
+  startedAt: string;
+  completedBy: string | null;
+  status: 'active' | 'completed' | 'refunded';
+}
+
 export interface PendingModReply {
   id: string;
   platform: PlatformId;
@@ -673,6 +695,7 @@ export type ServerWsEvent =
       activePrediction: ActivePrediction | null;
       activeGiveaway: ActiveGiveaway | null;
       activeHeist: ActiveHeist | null;
+      activeChallenge?: ActiveChallenge | null;
       counters: StreamCounter[];
       goals: StreamGoal[];
       songs: SongRequestItem[];
@@ -714,6 +737,7 @@ export type ServerWsEvent =
   | { type: 'poll:updated'; poll: ActivePoll | null }
   | { type: 'scramble:updated'; scramble: ActiveScramble | null }
   | { type: 'boss:updated'; boss: ActiveBossRaid | null }
+  | { type: 'challenge:updated'; challenge: ActiveChallenge | null }
   | { type: 'prediction:updated'; prediction: ActivePrediction | null }
   | { type: 'giveaway:updated'; giveaway: ActiveGiveaway | null }
   | { type: 'heist:updated'; heist: ActiveHeist | null }

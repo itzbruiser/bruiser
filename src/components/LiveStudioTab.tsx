@@ -40,6 +40,7 @@ import { TtsFilterPanel } from './TtsFilterPanel.tsx';
 import { BUILT_IN_SFX } from '../utils/sfx.ts';
 import type {
   ActiveBossRaid,
+  ActiveChallenge,
   ActiveGiveaway,
   ActiveHeist,
   ActivePoll,
@@ -73,6 +74,7 @@ interface LiveStudioTabProps {
   activePrediction: ActivePrediction | null;
   activeGiveaway: ActiveGiveaway | null;
   activeHeist: ActiveHeist | null;
+  activeChallenge: ActiveChallenge | null;
   pendingModReplies: PendingModReply[];
   customSfx: CustomSoundEffect[];
   audioEnabled: boolean;
@@ -94,6 +96,10 @@ interface LiveStudioTabProps {
   onSendTriviaHint: () => Promise<void>;
   onEndTrivia: () => Promise<void>;
   onEndPoll: () => Promise<void>;
+  onEndScramble: () => Promise<void>;
+  onEndBoss: () => Promise<void>;
+  onCompleteChallenge: () => Promise<void>;
+  onCancelChallenge: () => Promise<void>;
   onTriggerEvent: () => Promise<void>;
   onSendMessage: (payload: {
     author: string;
@@ -171,6 +177,7 @@ export function LiveStudioTab({
   activePrediction,
   activeGiveaway,
   activeHeist,
+  activeChallenge,
   pendingModReplies,
   customSfx,
   audioEnabled,
@@ -187,6 +194,10 @@ export function LiveStudioTab({
   onSendTriviaHint,
   onEndTrivia,
   onEndPoll,
+  onEndScramble,
+  onEndBoss,
+  onCompleteChallenge,
+  onCancelChallenge,
   onTriggerEvent,
   onSendMessage,
   onSayAsBruiser,
@@ -997,9 +1008,9 @@ export function LiveStudioTab({
         </div>
       )}
 
-      {/* Active Scramble / Boss Raid Banners */}
+      {/* Active Scramble / Boss Raid / Challenge Banners */}
       {activeScramble && !activeScramble.solvedBy && (
-        <div className="px-5 py-2 bg-cyan-950/30 border-b border-cyan-500/25 flex items-center justify-between gap-3 text-xs">
+        <div className="px-5 py-2 bg-cyan-950/30 border-b border-cyan-500/25 flex flex-wrap items-center justify-between gap-3 text-xs">
           <div className="flex items-center gap-2 min-w-0">
             <Sparkles className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
             <span className="text-cyan-200 font-semibold">Word Scramble:</span>
@@ -1008,9 +1019,20 @@ export function LiveStudioTab({
             </span>
             <span className="text-slate-400 truncate">· Hint: {activeScramble.hint}</span>
           </div>
-          <span className="font-mono-tabular text-cyan-300 shrink-0">
-            +{activeScramble.rewardPoints} {settings.currencyName}
-          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="font-mono-tabular text-cyan-300">
+              +{activeScramble.rewardPoints} {settings.currencyName}
+            </span>
+            <button
+              type="button"
+              onClick={() => void handleAction('end-scramble', onEndScramble)}
+              disabled={busyAction !== null}
+              className="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-200 text-xs font-medium inline-flex items-center gap-1"
+            >
+              <Square className="w-3 h-3" />
+              <span>End Round</span>
+            </button>
+          </div>
         </div>
       )}
 
@@ -1024,13 +1046,69 @@ export function LiveStudioTab({
             </span>
             <span className="text-slate-400">· Chat {prefix}attack to strike</span>
           </div>
-          <div className="w-32 h-2 rounded-full bg-black/50 overflow-hidden shrink-0">
-            <div
-              className="h-full bg-rose-500 transition-all duration-300"
-              style={{
-                width: `${Math.max(0, Math.round((activeBoss.currentHp / Math.max(1, activeBoss.maxHp)) * 100))}%`,
-              }}
-            />
+          <div className="flex items-center gap-2.5 shrink-0">
+            <div className="w-28 h-2 rounded-full bg-black/50 overflow-hidden">
+              <div
+                className="h-full bg-rose-500 transition-all duration-300"
+                style={{
+                  width: `${Math.max(0, Math.round((activeBoss.currentHp / Math.max(1, activeBoss.maxHp)) * 100))}%`,
+                }}
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleAction('end-boss', onEndBoss)}
+              disabled={busyAction !== null}
+              className="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-200 text-xs font-medium inline-flex items-center gap-1"
+            >
+              <Square className="w-3 h-3" />
+              <span>End Raid</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {activeChallenge && (
+        <div className="px-5 py-2 bg-indigo-950/35 border-b border-indigo-500/25 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            <Zap className="w-3.5 h-3.5 text-indigo-300 shrink-0" />
+            <span className="text-indigo-200 font-semibold shrink-0">{activeChallenge.title}:</span>
+            <span className="text-slate-300 truncate">{activeChallenge.prompt}</span>
+            <span className="font-mono-tabular text-indigo-200 shrink-0">
+              {activeChallenge.status === 'completed'
+                ? `Done${activeChallenge.completedBy ? ` · ${activeChallenge.completedBy}` : ''}`
+                : activeChallenge.kind === 'reward'
+                  ? `By ${activeChallenge.viewerDisplayName || 'Viewer'}`
+                  : activeChallenge.title === 'Quick Math Sprint'
+                    ? `${activeChallenge.progressCount}/${activeChallenge.goalCount} · Answer in chat`
+                    : `${activeChallenge.progressCount}/${activeChallenge.goalCount} · Type "${activeChallenge.expectedResponse}"`}
+            </span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {activeChallenge.status === 'active' && (
+              <button
+                type="button"
+                onClick={() => void handleAction('complete-challenge', onCompleteChallenge)}
+                disabled={busyAction !== null}
+                className="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-200 text-xs font-medium inline-flex items-center gap-1"
+              >
+                <Check className="w-3 h-3" />
+                <span>Mark Complete</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => void handleAction('cancel-challenge', onCancelChallenge)}
+              disabled={busyAction !== null}
+              className="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-200 text-xs font-medium inline-flex items-center gap-1"
+            >
+              <Square className="w-3 h-3" />
+              <span>
+                {activeChallenge.kind === 'reward' && activeChallenge.status === 'active' && (activeChallenge.refundCost ?? 0) > 0
+                  ? 'Refund Points'
+                  : 'End'}
+              </span>
+            </button>
           </div>
         </div>
       )}

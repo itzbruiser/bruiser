@@ -1,4 +1,4 @@
-# Bruiser AI — Architecture Overview (v0.6.0)
+# Bruiser AI — Architecture Overview (v0.6.1)
 
 Bruiser AI is a single-process Node.js + React TypeScript studio application designed to run locally on a streamer's PC with zero cloud database dependencies.
 

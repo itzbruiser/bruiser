@@ -3,7 +3,7 @@
 ; Preserves user .env, data/, and logs/ across upgrades and reinstalls.
 
 #ifndef AppVersion
-  #define AppVersion "0.6.0"
+  #define AppVersion "0.6.1"
 #endif
 
 [Setup]

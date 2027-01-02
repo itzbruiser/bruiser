@@ -1,4 +1,4 @@
-# OBS Studio & Streamlabs Overlays Guide (v0.6.0)
+# OBS Studio & Streamlabs Overlays Guide (v0.6.1)
 
 Bruiser AI provides a real-time WebSocket-synchronized overlay system that works identically in **OBS Studio** and **Streamlabs Desktop** — with **1-click installation**, a downloadable **OBS Scene Pack**, and a **16:9 drag-and-drop Stage Editor**.
 
@@ -9,10 +9,10 @@ Bruiser AI provides a real-time WebSocket-synchronized overlay system that works
 ### Option 1 — 1-Click Auto-Add via OBS WebSocket
 1. In OBS Studio, open **Tools → WebSocket Server Settings**, enable the WebSocket server (default port `4455`), and note your password (if set).
 2. In Bruiser AI, open **OBS & Overlays → OBS / Streamlabs Bridge**, enter your port/password, and click **Connect**.
-3. Click **Add Overlay to Current Scene** — Bruiser AI automatically inserts a `1920×1080` Browser Source named **`Bruiser AI Stage`** into your active OBS scene.
+3. Click **Add Overlay to Current Scene** — Bruiser AI automatically inserts a `1920×1080` or `2560×1440` Browser Source named **`Bruiser AI Stage`** into your active OBS scene (matching the `1080p` / `1440p` selector in the Stage Editor).
 
 ### Option 2 — Import the Ready-Made OBS Scene Pack
-1. In Bruiser AI, open **OBS & Overlays → 16:9 Stage Editor & URLs** (or Step 4 of the Setup Guide) and click **OBS Scene Pack**.
+1. In Bruiser AI, open **OBS & Overlays → 16:9 Stage Editor & URLs** (or Step 4 of the Setup Guide), pick **`1080p`** or **`1440p`**, and click **OBS Scene Pack**.
 2. In OBS Studio, open **Scene Collection → Import**, pick `Bruiser-AI-OBS-Scene-Collection.json`, and switch to the imported collection.
 
 ---
@@ -25,7 +25,7 @@ Every URL supports optional overrides:
 
 | URL | Recommended Size | Description |
 | :--- | :--- | :--- |
-| `http://localhost:3000/?overlay=all` | `1920×1080` | Full Co-Host Stage: all enabled widgets positioned by your active 16:9 layout |
+| `http://localhost:3000/?overlay=all` | `1920×1080` or `2560×1440` | Full Co-Host Stage: all enabled widgets scaled uniformly from a canonical `1920×1080` canvas to match the Stage Editor 1:1 |
 | `http://localhost:3000/?overlay=avatar` | `400×400` | Animated Co-Host Avatar only (mouth animation + expression glow) |
 | `http://localhost:3000/?overlay=subtitles` | `900×300` | Broadcast AI subtitle cards only |
 | `http://localhost:3000/?overlay=events` | `600×360` | EventSub alerts, Trivia/Giveaway banners & `!so` Shoutout cards |

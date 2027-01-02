@@ -2,7 +2,7 @@
 
 All notable changes to **Bruiser AI** are documented in this file.
 
-## [Unreleased]
+## [0.6.1] - 2027-01-01
 
 ### Added
 - **Speech Audience & Selective Read Filter (`ttsReadMode`, `ttsReadCategories`, `ttsCooldownSec`):**
@@ -12,6 +12,13 @@ All notable changes to **Bruiser AI** are documented in this file.
 
 ### Fixed
 - **Windows Installer Release Workflow (`.github/workflows/release.yml`, `installer/BruiserSetup.cs`, `scripts/bruiser-icon.ico`):** Replaced C# 6 dictionary index initializer syntax with C# 5 collection initializer syntax for `.NET Framework v4.0.30319\csc.exe` compatibility, converted `scripts/bruiser-icon.ico` to a multi-resolution 32-bit DIB `.ico` (`16×16`, `32×32`, `48×48`), hardened staging/cleanup and `ISCC.exe` detection, and upgraded all workflow actions to Node.js 24 major versions (`checkout@v7`, `setup-node@v6`, `upload-artifact@v7`, `download-artifact@v8`, `action-gh-release@v3`).
+- **Emotion Tag Stripping (`server/ai.ts`, `server/orchestrator.ts`):** Updated `parseEmotionTag` and `sanitizeOutgoing` to strip repeated, inline, and multiline `[SPEAKING]` / `[HYPED]` / `[SARCASTIC]` / `[ALERT]` / `[THINKING]` / `[IDLE]` tags before chat delivery and TTS playback.
+- **OBS Overlay 1:1 Stage Scaling for `1080p` & `1440p` (`server/utils/logic.ts`, `server/platforms/obsBridge.ts`, `server.ts`, `ObsOverlayView.tsx`, `ObsOverlaysTab.tsx`):** Added `computeStageTransform`, `percentToPixelCoords`, and `sanitizeOverlayDimensions` to render all 7 widgets inside a canonical `1920×1080` scaled stage across both the editor preview and live Browser Sources (`scale = 1.0` at `1080p`, `scale = 4/3` at `1440p`). Added a **`1080p` / `1440p`** target selector with live pixel coordinate/width readouts, floating non-expanding drag handles, and `width`/`height` + `?res=1440p` support on `/api/obs/add-overlay-source` and `/api/obs/scene-collection`.
+- **Full API Contract Audit & Route Fixes (`src/App.tsx`, `server.ts`):** Fixed `POST /api/predictions` → `/api/predictions/start`, `winner` → `winnerOptionId` (server accepts both), `POST /api/giveaways` → `/api/giveaways/start`, `DELETE /api/songs` → `POST /api/songs/clear`, `POST /api/shoutout` `targetUser` → `username` (plus returned `message`), `POST /api/counters` honoring `delta`, `POST /api/moderation/shield` `enabled` → `active` (plus returning `settings`), `POST /api/twitch/channel-info` `game` → `gameName` (plus returning `message`), and Discord webhook `status`/`message` response shapes. Added error banner reporting on prediction, giveaway, and game handlers.
+- **Rebuilt Built-In Soundboard SFX (`src/utils/sfx.ts`):** Replaced all 7 built-in Web Audio soundboard effects (`rimshot`, `airhorn`, `victory`, `buzzer`, `shutter`, `chime`, `drumroll`) with authentic multi-layered synthesis routed through a shared `DynamicsCompressorNode`, cached noise buffer, and soft-clip waveshaper.
+- **15s API Timeout & Fast Recovery (`server/ai.ts`):** Introduced `API_TIMEOUT_MS = 15_000` across Ollama, OpenAI, Gemini chat, trivia, TTS, and vision calls with explicit `TimeoutError`/`AbortError` detection and recovery messages.
+- **Game End & Refund Controls (`server/orchestrator.ts`, `server.ts`, `ViewersGamesTab.tsx`, `LiveStudioTab.tsx`):** Added `endScrambleRound`, `endBossRaid`, `cancelHeist` (with wager refunds), `POST /api/games/scramble/end`, `POST /api/games/boss/end`, `POST /api/games/heist/end`, dashboard **End Round** / **End Raid** / **Cancel & Refund** buttons, and chat commands (`!endscramble`, `!scramble end`, `!endboss`, `!boss end`, `!endheist`, `!endchallenge`, `!done`).
+- **Interactive & Refundable Challenges (`src/types/bruiser.ts`, `server/orchestrator.ts`, `server.ts`, `src/App.tsx`, `ViewersGamesTab.tsx`, `LiveStudioTab.tsx`):** Added `ActiveChallenge` state + `challenge:updated` WS events, rebuilt `triggerRandomEvent()` with trackable chat challenges (`Fastest Fingers`, `Quick Math Sprint`, `Hype Wave`, `Phrase Race`) and automatic point payouts, and tracked `!redeem` `type: 'challenge'` rewards with **Mark Complete** (`/api/games/challenge/complete`) and **Refund Points** (`/api/games/challenge/cancel`).
 
 ---
 

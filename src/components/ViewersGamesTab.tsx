@@ -36,6 +36,7 @@ import { sanitizeCommandPrefix } from '../../server/utils/logic.ts';
 import { SectionSubNav } from './SectionSubNav.tsx';
 import type {
   ActiveBossRaid,
+  ActiveChallenge,
   ActiveGiveaway,
   ActiveHeist,
   ActivePoll,
@@ -66,6 +67,7 @@ interface ViewersGamesTabProps {
   activePrediction: ActivePrediction | null;
   activeGiveaway: ActiveGiveaway | null;
   activeHeist: ActiveHeist | null;
+  activeChallenge: ActiveChallenge | null;
   onUpdateSettings: (patch: Partial<BruiserSettings>) => Promise<void>;
   onUpdateViewer: (viewer: ViewerProfile, notes: string, points: number) => Promise<void>;
   onCreateReward: (reward: {
@@ -85,7 +87,12 @@ interface ViewersGamesTabProps {
   onStartPoll: (question: string, options: string[]) => Promise<void>;
   onEndPoll: () => Promise<void>;
   onStartScramble: () => Promise<void>;
+  onEndScramble: () => Promise<void>;
   onStartBoss: (bossName?: string, maxHp?: number) => Promise<void>;
+  onEndBoss: () => Promise<void>;
+  onCancelHeist: () => Promise<void>;
+  onCompleteChallenge: () => Promise<void>;
+  onCancelChallenge: () => Promise<void>;
   onTriggerEvent: () => Promise<void>;
   onStartPrediction: (question: string, option1: string, option2: string) => Promise<void>;
   onLockPrediction: () => Promise<void>;
@@ -127,6 +134,7 @@ export function ViewersGamesTab({
   activePrediction,
   activeGiveaway,
   activeHeist,
+  activeChallenge,
   onUpdateSettings,
   onUpdateViewer,
   onCreateReward,
@@ -138,7 +146,12 @@ export function ViewersGamesTab({
   onStartPoll,
   onEndPoll,
   onStartScramble,
+  onEndScramble,
   onStartBoss,
+  onEndBoss,
+  onCancelHeist,
+  onCompleteChallenge,
+  onCancelChallenge,
   onTriggerEvent,
   onStartPrediction,
   onLockPrediction,
@@ -480,9 +493,20 @@ export function ViewersGamesTab({
                 {activeScramble.solvedBy ? ` · Solved by ${activeScramble.solvedBy} (${activeScramble.answer})` : ''}
               </p>
             </div>
-            <span className="text-xs font-mono-tabular text-cyan-200">
-              {activeScramble.solvedBy ? 'Solved' : 'Active in chat'}
-            </span>
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-mono-tabular text-cyan-200">
+                {activeScramble.solvedBy ? 'Solved' : 'Active in chat'}
+              </span>
+              <button
+                type="button"
+                onClick={() => void runGameAction('end-scramble', onEndScramble)}
+                disabled={busyGame !== null}
+                className="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-xs text-rose-200 inline-flex items-center gap-1"
+              >
+                <Square className="w-3 h-3" />
+                <span>End Round</span>
+              </button>
+            </div>
           </div>
         )}
 
@@ -495,9 +519,20 @@ export function ViewersGamesTab({
                   Co-Op Boss Raid: {activeBoss.bossName} ({activeBoss.rewardPool} {settings.currencyName} pool)
                 </span>
               </span>
-              <span className="font-mono-tabular text-white">
-                {activeBoss.defeated ? 'DEFEATED!' : `${activeBoss.currentHp} / ${activeBoss.maxHp} HP`}
-              </span>
+              <div className="flex items-center gap-2">
+                <span className="font-mono-tabular text-white">
+                  {activeBoss.defeated ? 'DEFEATED!' : `${activeBoss.currentHp} / ${activeBoss.maxHp} HP`}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void runGameAction('end-boss', onEndBoss)}
+                  disabled={busyGame !== null}
+                  className="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-xs text-rose-200 inline-flex items-center gap-1"
+                >
+                  <Square className="w-3 h-3" />
+                  <span>End Raid</span>
+                </button>
+              </div>
             </div>
             <div className="h-2.5 rounded-full bg-black/50 overflow-hidden">
               <div
@@ -515,6 +550,60 @@ export function ViewersGamesTab({
                   .map((a) => `${a.displayName} (${a.damage})`)
                   .join(', ')}`}
             </p>
+          </div>
+        )}
+
+        {activeChallenge && (
+          <div className="p-4 rounded-xl bg-[#151722] border border-indigo-500/30 flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 flex-1 space-y-1">
+              <p className="text-xs font-semibold text-indigo-300 inline-flex items-center gap-1.5">
+                <Zap className="w-3.5 h-3.5" />
+                <span>
+                  {activeChallenge.title}
+                  {activeChallenge.rewardPoints > 0
+                    ? ` · +${activeChallenge.rewardPoints} ${settings.currencyName}`
+                    : activeChallenge.refundCost
+                      ? ` · ${activeChallenge.refundCost} ${settings.currencyName} reward`
+                      : ''}
+                </span>
+              </p>
+              <p className="text-xs text-slate-200">{activeChallenge.prompt}</p>
+              <p className="text-[11px] text-slate-400 font-mono-tabular">
+                {activeChallenge.status === 'completed'
+                  ? `Completed${activeChallenge.completedBy ? ` by ${activeChallenge.completedBy}` : ''}`
+                  : activeChallenge.kind === 'reward'
+                    ? `Redeemed by ${activeChallenge.viewerDisplayName || 'Viewer'} · Type ${prefix}done or click Mark Complete`
+                    : activeChallenge.title === 'Quick Math Sprint'
+                      ? `Chat instruction: Solve & type the answer in chat (${activeChallenge.progressCount}/${activeChallenge.goalCount})`
+                      : `Chat instruction: Type "${activeChallenge.expectedResponse}" (${activeChallenge.progressCount}/${activeChallenge.goalCount})`}
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {activeChallenge.status === 'active' && (
+                <button
+                  type="button"
+                  onClick={() => void runGameAction('complete-challenge', onCompleteChallenge)}
+                  disabled={busyGame !== null}
+                  className="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-xs text-emerald-200 inline-flex items-center gap-1"
+                >
+                  <Check className="w-3 h-3" />
+                  <span>Mark Complete</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => void runGameAction('cancel-challenge', onCancelChallenge)}
+                disabled={busyGame !== null}
+                className="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-xs text-rose-200 inline-flex items-center gap-1"
+              >
+                <Square className="w-3 h-3" />
+                <span>
+                  {activeChallenge.kind === 'reward' && activeChallenge.status === 'active' && (activeChallenge.refundCost ?? 0) > 0
+                    ? 'Refund Points'
+                    : 'End'}
+                </span>
+              </button>
+            </div>
           </div>
         )}
       </section>
@@ -848,16 +937,27 @@ export function ViewersGamesTab({
             <span>Free-Tier Chat Mini-Games (Zero AI Quota Used)</span>
           </h3>
           {activeHeist && activeHeist.status === 'recruiting' && (
-            <span className="text-xs font-semibold text-violet-300">
-              Heist Recruiting: {activeHeist.participants.length} crew joined
-            </span>
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-semibold text-violet-300">
+                Heist Recruiting: {activeHeist.participants.length} crew joined
+              </span>
+              <button
+                type="button"
+                onClick={() => void runGameAction('cancel-heist', onCancelHeist)}
+                disabled={busyGame !== null}
+                className="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-xs text-rose-200 inline-flex items-center gap-1"
+              >
+                <Square className="w-3 h-3" />
+                <span>Cancel & Refund</span>
+              </button>
+            </div>
           )}
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
           {[
             { cmd: `${prefix}slots <amount>`, desc: 'Spin the 3-reel slot machine for up to 5x jackpot.' },
             { cmd: `${prefix}roulette <amount>`, desc: '50/50 double-or-nothing point gamble.' },
-            { cmd: `${prefix}heist <amount>`, desc: '35-second co-op bank heist with chat crew!' },
+            { cmd: `${prefix}heist <amount>`, desc: '20-second co-op bank heist with chat crew!' },
             { cmd: `${prefix}duel @user <amount>`, desc: 'Head-to-head point duel against another viewer.' },
           ].map((g) => (
             <div key={g.cmd} className="rounded-xl bg-[#151722] border border-white/8 p-3 space-y-1">

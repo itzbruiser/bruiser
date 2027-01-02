@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type {
   ActiveBossRaid,
+  ActiveChallenge,
   ActiveGiveaway,
   ActiveHeist,
   ActivePoll,
@@ -140,6 +141,7 @@ export class BruiserOrchestrator {
   private activePrediction: ActivePrediction | null = null;
   private activeGiveaway: ActiveGiveaway | null = null;
   private activeHeist: ActiveHeist | null = null;
+  private activeChallenge: ActiveChallenge | null = null;
   private heistTimer: NodeJS.Timeout | null = null;
   private permittedUsers = new Map<string, number>(); // lowercase username -> expiresAtMs
   private greetedUsers = new Set<string>(); // platform:userId greeted this session
@@ -222,6 +224,10 @@ export class BruiserOrchestrator {
 
   getActiveHeist(): ActiveHeist | null {
     return this.activeHeist;
+  }
+
+  getActiveChallenge(): ActiveChallenge | null {
+    return this.activeChallenge;
   }
 
   getPendingModReplies(): PendingModReply[] {
@@ -612,7 +618,12 @@ export class BruiserOrchestrator {
 
   private sanitizeOutgoing(text: string, allowLinks = true): string | null {
     let cleaned = this.stripInvisibleAndControl(text);
-    cleaned = cleaned.replace(/```[\s\S]*?```/g, '').replace(/^[/.]+/, '').trim();
+    cleaned = cleaned
+      .replace(/```[\s\S]*?```/g, '')
+      .replace(/\[(SPEAKING|HYPED|SARCASTIC|ALERT|THINKING|IDLE)\]\s*/gi, '')
+      .replace(/[ \t]{2,}/g, ' ')
+      .replace(/^[/.]+/, '')
+      .trim();
     if (!cleaned) return null;
 
     const dangerousOutputPatterns: RegExp[] = [
@@ -805,6 +816,20 @@ export class BruiserOrchestrator {
       const guess = msg.text.trim().toLowerCase();
       if (guess === this.activeScramble.answer.toLowerCase()) {
         await this.resolveScrambleWinner(viewer, msg.replyFn, channel);
+        return;
+      }
+    }
+
+    // 3b2. Check if active interactive chat challenge matches directly in chat
+    if (
+      this.activeChallenge &&
+      this.activeChallenge.status === 'active' &&
+      this.activeChallenge.kind === 'chat'
+    ) {
+      const normalized = msg.text.trim().toLowerCase();
+      const expected = this.activeChallenge.expectedResponse.trim().toLowerCase();
+      if (expected && normalized === expected) {
+        await this.handleChallengeResponse(viewer, channel, msg.replyFn);
         return;
       }
     }
@@ -1911,8 +1936,19 @@ export class BruiserOrchestrator {
     }
 
     if (cmd === 'heist') {
+      if (args.trim().toLowerCase() === 'end' || args.trim().toLowerCase() === 'cancel') {
+        if (!privileged) return { handled: true };
+        await this.cancelHeist(channel, msg.replyFn);
+        return { handled: true };
+      }
       const wager = Math.max(10, Math.min(2000, Number.parseInt(args || '50', 10) || 50));
       await this.joinOrStartHeist(viewer, wager, channel, msg.replyFn);
+      return { handled: true };
+    }
+
+    if (cmd === 'endheist') {
+      if (!privileged) return { handled: true };
+      await this.cancelHeist(channel, msg.replyFn);
       return { handled: true };
     }
 
@@ -2041,12 +2077,57 @@ export class BruiserOrchestrator {
     }
 
     if (cmd === 'scramble') {
+      if (args.trim().toLowerCase() === 'end' || args.trim().toLowerCase() === 'stop') {
+        if (!privileged) return { handled: true };
+        await this.endScrambleRound(channel, msg.replyFn, true);
+        return { handled: true };
+      }
       await this.startScrambleRound(channel, msg.replyFn);
       return { handled: true };
     }
 
+    if (cmd === 'endscramble') {
+      if (!privileged) return { handled: true };
+      await this.endScrambleRound(channel, msg.replyFn, true);
+      return { handled: true };
+    }
+
     if (cmd === 'boss') {
+      if (args.trim().toLowerCase() === 'end' || args.trim().toLowerCase() === 'stop') {
+        if (!privileged) return { handled: true };
+        await this.endBossRaid(channel, msg.replyFn);
+        return { handled: true };
+      }
       await this.startBossRaid(channel, msg.replyFn);
+      return { handled: true };
+    }
+
+    if (cmd === 'endboss') {
+      if (!privileged) return { handled: true };
+      await this.endBossRaid(channel, msg.replyFn);
+      return { handled: true };
+    }
+
+    if (cmd === 'endchallenge') {
+      if (!privileged) return { handled: true };
+      await this.cancelOrRefundChallenge(channel, msg.replyFn);
+      return { handled: true };
+    }
+
+    if (cmd === 'done') {
+      if (this.activeChallenge && this.activeChallenge.status === 'active') {
+        if (this.activeChallenge.kind === 'reward' && privileged) {
+          await this.completeChallenge(channel, msg.replyFn);
+          return { handled: true };
+        }
+        if (
+          this.activeChallenge.kind === 'chat' &&
+          this.activeChallenge.expectedResponse.trim().toLowerCase() === `${prefix.toLowerCase()}done`
+        ) {
+          await this.handleChallengeResponse(viewer, channel, msg.replyFn);
+          return { handled: true };
+        }
+      }
       return { handled: true };
     }
 
@@ -2209,11 +2290,61 @@ export class BruiserOrchestrator {
         detail: match.description,
       });
 
-      if (match.type === 'shoutout' || match.type === 'tts' || match.type === 'challenge') {
-        return {
-          handled: false,
-          aiPrompt: `Viewer ${viewer.displayName} just spent ${match.cost} ${settings.currencyName} to redeem "${match.title}" (${match.description}). Perform this reward live right now!`,
+      if (match.type === 'challenge') {
+        const challenge: ActiveChallenge = {
+          id: crypto.randomUUID(),
+          kind: 'reward',
+          title: match.title,
+          prompt: match.description,
+          expectedResponse: `${prefix}done`,
+          goalCount: 1,
+          progressCount: 0,
+          rewardPoints: 0,
+          participants: [viewer.displayName],
+          completedBy: null,
+          viewerPlatform: viewer.platform,
+          viewerUserId: viewer.userId,
+          viewerDisplayName: viewer.displayName,
+          refundCost: match.cost,
+          startedAt: new Date().toISOString(),
+          status: 'active',
         };
+        this.activeChallenge = challenge;
+        this.emit({ type: 'challenge:updated', challenge });
+        this.playSfx('chime');
+        await this.deliverBotMessage({
+          platform: msg.platform,
+          channel,
+          text: `CHALLENGE REDEEMED by ${viewer.displayName}: "${match.title}" (${match.cost} ${settings.currencyName}) — ${match.description}. Streamer: click Mark Complete (or type ${prefix}done) when finished, or Refund Points to cancel.`,
+          expression: 'hyped',
+          tokens: 0,
+          latencyMs: 0,
+          replyFn: msg.replyFn,
+          speakWithTts: settings.ttsEnabled,
+          ttsCategory: 'games',
+        });
+        return { handled: true };
+      }
+
+      if (match.type === 'shoutout' || match.type === 'tts') {
+        if (settings.aiEnabled && !settings.emergencyMuted) {
+          return {
+            handled: false,
+            aiPrompt: `Viewer ${viewer.displayName} just spent ${match.cost} ${settings.currencyName} to redeem "${match.title}" (${match.description}). Perform this reward live right now!`,
+          };
+        }
+        await this.deliverBotMessage({
+          platform: msg.platform,
+          channel,
+          text: `${viewer.displayName} redeemed "${match.title}" (${match.cost} ${settings.currencyName}) — ${match.description}!`,
+          expression: 'hyped',
+          tokens: 0,
+          latencyMs: 0,
+          replyFn: msg.replyFn,
+          speakWithTts: settings.ttsEnabled,
+          ttsCategory: 'alerts',
+        });
+        return { handled: true };
       }
 
       await this.deliverBotMessage({
@@ -2518,54 +2649,223 @@ export class BruiserOrchestrator {
     return trivia;
   }
 
-  async triggerRandomEvent(channel: string, replyFn?: (text: string) => Promise<void>): Promise<void> {
+  async triggerRandomEvent(
+    channel: string,
+    replyFn?: (text: string) => Promise<void>,
+  ): Promise<ActiveChallenge> {
     const settings = db.getSettings();
-    if (!settings.aiEnabled || settings.emergencyMuted) {
-      throw new Error('AI responses are currently paused or muted.');
-    }
+    const numA = 12 + Math.floor(Math.random() * 35);
+    const numB = 7 + Math.floor(Math.random() * 29);
+    const fastWords = ['CLUTCH', 'JACKPOT', 'GGWP', 'POWERUP', 'VICTORY', 'HIGHSCORE', 'TURBO'];
+    const fastWord = fastWords[Math.floor(Math.random() * fastWords.length)];
+    const hypeWords = ['HYPE', 'LETSGO', 'WSTREAM', 'LOCKIN'];
+    const hypeWord = hypeWords[Math.floor(Math.random() * hypeWords.length)];
+    const phrases = ['first try', 'no scope', 'drop the loot', 'big plays'];
+    const phrase = phrases[Math.floor(Math.random() * phrases.length)];
 
-    const aiRes = await generateCoHostReply({
-      settings,
-      channelName: channel,
-      history: [],
-      currentAuthor: 'Stream Director',
-      currentRole: 'broadcaster',
-      viewerContext: 'Random stream event trigger',
-      currentMessage:
-        'Kick off a surprise 60-second interactive chat challenge or hyped mini-event for the viewers right now!',
-      recentBotReplies: this.recentBotReplies,
-      forceReply: true,
+    const templates: Array<{
+      title: string;
+      description: string;
+      expectedResponse: string;
+      goalCount: number;
+      rewardPoints: number;
+    }> = [
+      {
+        title: 'Fastest Fingers',
+        description: `First viewer to type "${fastWord}" exactly wins the bonus!`,
+        expectedResponse: fastWord,
+        goalCount: 1,
+        rewardPoints: 120,
+      },
+      {
+        title: 'Quick Math Sprint',
+        description: `Solve ${numA} + ${numB} and type the number in chat!`,
+        expectedResponse: String(numA + numB),
+        goalCount: 1,
+        rewardPoints: 150,
+      },
+      {
+        title: 'Hype Wave (3x)',
+        description: `Team challenge: send "${hypeWord}" in chat 3 times to unlock the bonus for the finisher!`,
+        expectedResponse: hypeWord,
+        goalCount: 3,
+        rewardPoints: 100,
+      },
+      {
+        title: 'Phrase Race',
+        description: `First chatter to type "${phrase}" takes the prize!`,
+        expectedResponse: phrase,
+        goalCount: 1,
+        rewardPoints: 125,
+      },
+    ];
+
+    const pick = templates[Math.floor(Math.random() * templates.length)];
+    const challenge: ActiveChallenge = {
+      id: crypto.randomUUID(),
+      kind: 'chat',
+      title: pick.title,
+      prompt: pick.description,
+      expectedResponse: pick.expectedResponse,
+      goalCount: pick.goalCount,
+      progressCount: 0,
+      rewardPoints: pick.rewardPoints,
+      participants: [],
+      completedBy: null,
+      startedAt: new Date().toISOString(),
+      status: 'active',
+    };
+
+    this.activeChallenge = challenge;
+    this.emit({ type: 'challenge:updated', challenge });
+    this.playSfx('chime');
+
+    const promptMsg =
+      challenge.goalCount > 1
+        ? `CHAT CHALLENGE: ${challenge.title} (+${challenge.rewardPoints} ${settings.currencyName})! ${challenge.prompt} (0/${challenge.goalCount})`
+        : `CHAT CHALLENGE: ${challenge.title} (+${challenge.rewardPoints} ${settings.currencyName})! ${challenge.prompt}`;
+
+    await this.deliverBotMessage({
+      platform: 'twitch',
+      channel,
+      text: promptMsg,
+      expression: 'hyped',
+      tokens: 0,
+      latencyMs: 0,
+      replyFn,
+      speakWithTts: settings.ttsEnabled,
+      ttsCategory: 'games',
     });
-
-    db.logAiUsage({
-      model: getActiveModelLabel(settings),
-      promptTokens: aiRes.promptTokens,
-      completionTokens: aiRes.completionTokens,
-      totalTokens: aiRes.totalTokens,
-      latencyMs: aiRes.latencyMs,
-      success: true,
+    this.pushOverlayNotification({
+      kind: 'challenge',
+      title: `Challenge · ${challenge.title}`,
+      detail: `Type "${challenge.expectedResponse}" in chat!`,
     });
-    this.emit({ type: 'usage:updated', usage: db.getUsageSummary() });
+    return challenge;
+  }
 
-    if (aiRes.text) {
-      const safe = this.sanitizeOutgoing(aiRes.text, false) || aiRes.text;
+  private async handleChallengeResponse(
+    viewer: ViewerProfile,
+    channel: string,
+    replyFn?: (text: string) => Promise<void>,
+  ): Promise<void> {
+    if (!this.activeChallenge || this.activeChallenge.status !== 'active') return;
+    const nextCount = this.activeChallenge.progressCount + 1;
+    const participants = this.activeChallenge.participants.includes(viewer.displayName)
+      ? this.activeChallenge.participants
+      : [...this.activeChallenge.participants, viewer.displayName];
+
+    const settings = db.getSettings();
+    if (nextCount >= this.activeChallenge.goalCount) {
+      const reward = this.activeChallenge.rewardPoints;
+      if (reward > 0) {
+        db.adjustViewerPoints(viewer.platform, viewer.userId, reward);
+      }
+      const completed: ActiveChallenge = {
+        ...this.activeChallenge,
+        progressCount: nextCount,
+        participants,
+        completedBy: viewer.displayName,
+        status: 'completed',
+      };
+      this.activeChallenge = completed;
+      this.emit({ type: 'challenge:updated', challenge: completed });
+      this.playSfx('victory');
       await this.deliverBotMessage({
-        platform: 'twitch',
+        platform: viewer.platform,
         channel,
-        text: safe,
+        text: `CHALLENGE COMPLETE! ${viewer.displayName} nailed "${completed.title}"${reward > 0 ? ` and won +${reward} ${settings.currencyName}` : ''}!`,
         expression: 'hyped',
-        tokens: aiRes.totalTokens,
-        latencyMs: aiRes.latencyMs,
+        tokens: 0,
+        latencyMs: 0,
         replyFn,
         speakWithTts: settings.ttsEnabled,
         ttsCategory: 'games',
       });
       this.pushOverlayNotification({
-        kind: 'event',
-        title: 'Live Co-Host Event',
-        detail: safe,
+        kind: 'challenge',
+        title: 'Challenge Won!',
+        detail: `${viewer.displayName} completed ${completed.title}${reward > 0 ? ` (+${reward} ${settings.currencyName})` : ''}`,
       });
+      return;
     }
+
+    const updated: ActiveChallenge = {
+      ...this.activeChallenge,
+      progressCount: nextCount,
+      participants,
+    };
+    this.activeChallenge = updated;
+    this.emit({ type: 'challenge:updated', challenge: updated });
+    await this.deliverBotMessage({
+      platform: viewer.platform,
+      channel,
+      text: `${viewer.displayName} moved "${updated.title}" forward! (${updated.progressCount}/${updated.goalCount}) — Type "${updated.expectedResponse}"!`,
+      expression: 'speaking',
+      tokens: 0,
+      latencyMs: 0,
+      replyFn,
+    });
+  }
+
+  async completeChallenge(
+    channel: string,
+    replyFn?: (text: string) => Promise<void>,
+  ): Promise<ActiveChallenge | null> {
+    if (!this.activeChallenge) return null;
+    const prev = this.activeChallenge;
+    this.activeChallenge = null;
+    this.emit({ type: 'challenge:updated', challenge: null });
+    this.playSfx('victory');
+    await this.deliverBotMessage({
+      platform: 'twitch',
+      channel,
+      text: `CHALLENGE COMPLETED: "${prev.title}"${prev.viewerDisplayName ? ` (redeemed by ${prev.viewerDisplayName})` : ''}! GG!`,
+      expression: 'hyped',
+      tokens: 0,
+      latencyMs: 0,
+      replyFn,
+    });
+    return { ...prev, status: 'completed', progressCount: prev.goalCount };
+  }
+
+  async cancelOrRefundChallenge(
+    channel: string,
+    replyFn?: (text: string) => Promise<void>,
+  ): Promise<{ refunded: boolean; amount: number; viewer: string | null } | null> {
+    if (!this.activeChallenge) return null;
+    const prev = this.activeChallenge;
+    const settings = db.getSettings();
+    let refunded = false;
+    let amount = 0;
+
+    if (
+      prev.kind === 'reward' &&
+      prev.status === 'active' &&
+      prev.refundCost &&
+      prev.refundCost > 0 &&
+      prev.viewerPlatform &&
+      prev.viewerUserId
+    ) {
+      db.adjustViewerPoints(prev.viewerPlatform, prev.viewerUserId, prev.refundCost);
+      refunded = true;
+      amount = prev.refundCost;
+    }
+
+    this.activeChallenge = null;
+    this.emit({ type: 'challenge:updated', challenge: null });
+    await this.deliverBotMessage({
+      platform: 'twitch',
+      channel,
+      text: refunded
+        ? `Challenge "${prev.title}" cancelled — refunded ${amount} ${settings.currencyName} to ${prev.viewerDisplayName || 'the viewer'}.`
+        : `Challenge "${prev.title}" ended.`,
+      expression: 'speaking',
+      tokens: 0,
+      latencyMs: 0,
+      replyFn,
+    });
+    return { refunded, amount, viewer: prev.viewerDisplayName || null };
   }
 
   // -------------------------------------------------------------------------
@@ -2864,6 +3164,32 @@ export class BruiserOrchestrator {
     });
   }
 
+  async endScrambleRound(
+    channel: string,
+    replyFn?: (text: string) => Promise<void>,
+    revealAnswer = true,
+  ): Promise<ActiveScramble | null> {
+    if (!this.activeScramble) return null;
+    const ended = this.activeScramble;
+    this.activeScramble = null;
+    this.emit({ type: 'scramble:updated', scramble: null });
+
+    if (!ended.solvedBy) {
+      await this.deliverBotMessage({
+        platform: 'twitch',
+        channel,
+        text: revealAnswer
+          ? `Word Scramble ended! The word was "${ended.answer}".`
+          : 'Word Scramble ended!',
+        expression: 'speaking',
+        tokens: 0,
+        latencyMs: 0,
+        replyFn,
+      });
+    }
+    return ended;
+  }
+
   async startBossRaid(
     channel: string,
     replyFn?: (text: string) => Promise<void>,
@@ -2984,6 +3310,30 @@ export class BruiserOrchestrator {
       latencyMs: 0,
       replyFn,
     });
+  }
+
+  async endBossRaid(
+    channel: string,
+    replyFn?: (text: string) => Promise<void>,
+  ): Promise<ActiveBossRaid | null> {
+    if (!this.activeBoss) return null;
+    const ended = this.activeBoss;
+    this.activeBoss = null;
+    this.bossLastAttackAt.clear();
+    this.emit({ type: 'boss:updated', boss: null });
+
+    if (!ended.defeated) {
+      await this.deliverBotMessage({
+        platform: 'twitch',
+        channel,
+        text: `Boss Raid ended — ${ended.bossName} retreated with ${ended.currentHp}/${ended.maxHp} HP remaining.`,
+        expression: 'speaking',
+        tokens: 0,
+        latencyMs: 0,
+        replyFn,
+      });
+    }
+    return ended;
   }
 
   private async handleDuelStart(
@@ -3616,6 +3966,44 @@ export class BruiserOrchestrator {
       }
     }, 10_000);
     clearT.unref();
+  }
+
+  async cancelHeist(
+    channel: string,
+    replyFn?: (text: string) => Promise<void>,
+  ): Promise<{ refundedCount: number; refundedTotal: number } | null> {
+    if (!this.activeHeist) return null;
+    const heist = this.activeHeist;
+    if (this.heistTimer) {
+      clearTimeout(this.heistTimer);
+      this.heistTimer = null;
+    }
+    let refundedCount = 0;
+    let refundedTotal = 0;
+    if (heist.status === 'recruiting') {
+      for (const p of heist.participants) {
+        db.adjustViewerPoints(p.platform, p.userId, p.wager);
+        refundedCount += 1;
+        refundedTotal += p.wager;
+      }
+    }
+    this.activeHeist = null;
+    this.emit({ type: 'heist:updated', heist: null });
+
+    const settings = db.getSettings();
+    await this.deliverBotMessage({
+      platform: 'twitch',
+      channel,
+      text:
+        refundedCount > 0
+          ? `Heist on ${heist.targetName} cancelled — refunded ${refundedTotal} ${settings.currencyName} across ${refundedCount} raider(s).`
+          : `Heist on ${heist.targetName} ended.`,
+      expression: 'speaking',
+      tokens: 0,
+      latencyMs: 0,
+      replyFn,
+    });
+    return { refundedCount, refundedTotal };
   }
 
   async evaluateAutomationRules(

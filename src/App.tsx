@@ -20,6 +20,7 @@ import { ViewersGamesTab } from './components/ViewersGamesTab.tsx';
 import { playSfxEvent } from './utils/sfx.ts';
 import type {
   ActiveBossRaid,
+  ActiveChallenge,
   ActiveGiveaway,
   ActiveHeist,
   ActivePoll,
@@ -139,6 +140,7 @@ function StreamerDashboard() {
   const [activePrediction, setActivePrediction] = useState<ActivePrediction | null>(null);
   const [activeGiveaway, setActiveGiveaway] = useState<ActiveGiveaway | null>(null);
   const [activeHeist, setActiveHeist] = useState<ActiveHeist | null>(null);
+  const [activeChallenge, setActiveChallenge] = useState<ActiveChallenge | null>(null);
   const [quotes, setQuotes] = useState<StreamQuote[]>([]);
   const [counters, setCounters] = useState<StreamCounter[]>([]);
   const [goals, setGoals] = useState<StreamGoal[]>([]);
@@ -381,6 +383,7 @@ function StreamerDashboard() {
           activePrediction?: ActivePrediction | null;
           activeGiveaway?: ActiveGiveaway | null;
           activeHeist?: ActiveHeist | null;
+          activeChallenge?: ActiveChallenge | null;
           quotes?: StreamQuote[];
           counters?: StreamCounter[];
           goals?: StreamGoal[];
@@ -416,6 +419,7 @@ function StreamerDashboard() {
         setActivePrediction(data.activePrediction ?? null);
         setActiveGiveaway(data.activeGiveaway ?? null);
         setActiveHeist(data.activeHeist ?? null);
+        setActiveChallenge(data.activeChallenge ?? null);
         if (data.quotes) setQuotes(data.quotes);
         if (data.counters) setCounters(data.counters);
         if (data.goals) setGoals(data.goals);
@@ -478,6 +482,7 @@ function StreamerDashboard() {
               setActivePrediction(payload.activePrediction ?? null);
               setActiveGiveaway(payload.activeGiveaway ?? null);
               setActiveHeist(payload.activeHeist ?? null);
+              setActiveChallenge(payload.activeChallenge ?? null);
               if (payload.counters) setCounters(payload.counters);
               if (payload.goals) setGoals(payload.goals);
               if (payload.songs) setSongs(payload.songs);
@@ -586,6 +591,10 @@ function StreamerDashboard() {
               break;
             case 'heist:updated':
               setActiveHeist(payload.heist);
+              refreshDataDebounced();
+              break;
+            case 'challenge:updated':
+              setActiveChallenge(payload.challenge);
               refreshDataDebounced();
               break;
             case 'counters:updated':
@@ -1149,16 +1158,73 @@ function StreamerDashboard() {
 
   const handleStartScramble = async () => {
     setErrorBanner(null);
-    await fetch('/api/games/scramble', { method: 'POST' });
+    const res = await fetch('/api/games/scramble', { method: 'POST' });
+    if (!res.ok) {
+      const data = (await res.json()) as { error?: string };
+      setErrorBanner(data.error || 'Failed to start Word Scramble.');
+    }
+  };
+
+  const handleEndScramble = async () => {
+    setErrorBanner(null);
+    const res = await fetch('/api/games/scramble/end', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reveal: true }),
+    });
+    if (!res.ok) {
+      const data = (await res.json()) as { error?: string };
+      setErrorBanner(data.error || 'Failed to end Word Scramble.');
+    }
   };
 
   const handleStartBoss = async (bossName?: string, maxHp?: number) => {
     setErrorBanner(null);
-    await fetch('/api/games/boss', {
+    const res = await fetch('/api/games/boss', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ bossName, maxHp }),
     });
+    if (!res.ok) {
+      const data = (await res.json()) as { error?: string };
+      setErrorBanner(data.error || 'Failed to start Boss Raid.');
+    }
+  };
+
+  const handleEndBoss = async () => {
+    setErrorBanner(null);
+    const res = await fetch('/api/games/boss/end', { method: 'POST' });
+    if (!res.ok) {
+      const data = (await res.json()) as { error?: string };
+      setErrorBanner(data.error || 'Failed to end Boss Raid.');
+    }
+  };
+
+  const handleCancelHeist = async () => {
+    setErrorBanner(null);
+    const res = await fetch('/api/games/heist/end', { method: 'POST' });
+    if (!res.ok) {
+      const data = (await res.json()) as { error?: string };
+      setErrorBanner(data.error || 'Failed to cancel Heist.');
+    }
+  };
+
+  const handleCompleteChallenge = async () => {
+    setErrorBanner(null);
+    const res = await fetch('/api/games/challenge/complete', { method: 'POST' });
+    if (!res.ok) {
+      const data = (await res.json()) as { error?: string };
+      setErrorBanner(data.error || 'Failed to complete challenge.');
+    }
+  };
+
+  const handleCancelChallenge = async () => {
+    setErrorBanner(null);
+    const res = await fetch('/api/games/challenge/cancel', { method: 'POST' });
+    if (!res.ok) {
+      const data = (await res.json()) as { error?: string };
+      setErrorBanner(data.error || 'Failed to cancel/refund challenge.');
+    }
   };
 
   const handleApproveModReply = async (id: string, editedText?: string) => {
@@ -1234,7 +1300,7 @@ function StreamerDashboard() {
 
   const handleStartPrediction = async (question: string, option1: string, option2: string) => {
     setErrorBanner(null);
-    const res = await fetch('/api/predictions', {
+    const res = await fetch('/api/predictions/start', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ question, option1, option2 }),
@@ -1246,24 +1312,39 @@ function StreamerDashboard() {
   };
 
   const handleLockPrediction = async () => {
-    await fetch('/api/predictions/lock', { method: 'POST' });
+    setErrorBanner(null);
+    const res = await fetch('/api/predictions/lock', { method: 'POST' });
+    if (!res.ok) {
+      const data = (await res.json()) as { error?: string };
+      setErrorBanner(data.error || 'Failed to lock prediction.');
+    }
   };
 
   const handleResolvePrediction = async (winner: 1 | 2) => {
-    await fetch('/api/predictions/resolve', {
+    setErrorBanner(null);
+    const res = await fetch('/api/predictions/resolve', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ winner }),
+      body: JSON.stringify({ winnerOptionId: winner }),
     });
+    if (!res.ok) {
+      const data = (await res.json()) as { error?: string };
+      setErrorBanner(data.error || 'Failed to resolve prediction.');
+    }
   };
 
   const handleCancelPrediction = async () => {
-    await fetch('/api/predictions/cancel', { method: 'POST' });
+    setErrorBanner(null);
+    const res = await fetch('/api/predictions/cancel', { method: 'POST' });
+    if (!res.ok) {
+      const data = (await res.json()) as { error?: string };
+      setErrorBanner(data.error || 'Failed to cancel prediction.');
+    }
   };
 
   const handleStartGiveaway = async (title: string, keyword: string, subLuck: number) => {
     setErrorBanner(null);
-    const res = await fetch('/api/giveaways', {
+    const res = await fetch('/api/giveaways/start', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ title, keyword, subLuckMultiplier: subLuck }),
@@ -1275,11 +1356,21 @@ function StreamerDashboard() {
   };
 
   const handleDrawGiveaway = async () => {
-    await fetch('/api/giveaways/draw', { method: 'POST' });
+    setErrorBanner(null);
+    const res = await fetch('/api/giveaways/draw', { method: 'POST' });
+    if (!res.ok) {
+      const data = (await res.json()) as { error?: string };
+      setErrorBanner(data.error || 'Failed to draw giveaway winner.');
+    }
   };
 
   const handleEndGiveaway = async () => {
-    await fetch('/api/giveaways/end', { method: 'POST' });
+    setErrorBanner(null);
+    const res = await fetch('/api/giveaways/end', { method: 'POST' });
+    if (!res.ok) {
+      const data = (await res.json()) as { error?: string };
+      setErrorBanner(data.error || 'Failed to end giveaway.');
+    }
   };
 
   const handleAddQuote = async (text: string, game?: string) => {
@@ -1333,7 +1424,7 @@ function StreamerDashboard() {
   };
 
   const handleClearSongs = async () => {
-    const res = await fetch('/api/songs', { method: 'DELETE' });
+    const res = await fetch('/api/songs/clear', { method: 'POST' });
     const data = (await res.json()) as { songs?: SongRequestItem[] };
     if (res.ok && data.songs) setSongs(data.songs);
   };
@@ -1388,7 +1479,7 @@ function StreamerDashboard() {
     const res = await fetch('/api/moderation/shield', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ enabled }),
+      body: JSON.stringify({ active: enabled }),
     });
     const data = (await res.json()) as { settings?: BruiserSettings; error?: string };
     if (data.settings) setSettings(data.settings);
@@ -1400,7 +1491,7 @@ function StreamerDashboard() {
     const res = await fetch('/api/shoutout', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ targetUser }),
+      body: JSON.stringify({ username: targetUser }),
     });
     const data = (await res.json()) as { message?: string; error?: string };
     if (!res.ok) {
@@ -1418,7 +1509,7 @@ function StreamerDashboard() {
     const res = await fetch('/api/twitch/channel-info', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title, game }),
+      body: JSON.stringify({ title, gameName: game }),
     });
     const data = (await res.json()) as { message?: string; error?: string };
     if (!res.ok) {
@@ -1746,6 +1837,7 @@ function StreamerDashboard() {
                 activePrediction={activePrediction}
                 activeGiveaway={activeGiveaway}
                 activeHeist={activeHeist}
+                activeChallenge={activeChallenge}
                 pendingModReplies={pendingModReplies}
                 customSfx={customSfx}
                 audioEnabled={audioEnabled}
@@ -1762,6 +1854,10 @@ function StreamerDashboard() {
                 onSendTriviaHint={handleSendTriviaHint}
                 onEndTrivia={handleEndTrivia}
                 onEndPoll={handleEndPoll}
+                onEndScramble={handleEndScramble}
+                onEndBoss={handleEndBoss}
+                onCompleteChallenge={handleCompleteChallenge}
+                onCancelChallenge={handleCancelChallenge}
                 onTriggerEvent={handleTriggerEvent}
                 onSendMessage={handleSendMessage}
                 onSayAsBruiser={handleSayAsBruiser}
@@ -1804,6 +1900,7 @@ function StreamerDashboard() {
                 activePrediction={activePrediction}
                 activeGiveaway={activeGiveaway}
                 activeHeist={activeHeist}
+                activeChallenge={activeChallenge}
                 onUpdateSettings={handleUpdateSettings}
                 onUpdateViewer={handleUpdateViewer}
                 onCreateReward={handleCreateReward}
@@ -1815,7 +1912,12 @@ function StreamerDashboard() {
                 onStartPoll={handleStartPoll}
                 onEndPoll={handleEndPoll}
                 onStartScramble={handleStartScramble}
+                onEndScramble={handleEndScramble}
                 onStartBoss={handleStartBoss}
+                onEndBoss={handleEndBoss}
+                onCancelHeist={handleCancelHeist}
+                onCompleteChallenge={handleCompleteChallenge}
+                onCancelChallenge={handleCancelChallenge}
                 onTriggerEvent={handleTriggerEvent}
                 onStartPrediction={handleStartPrediction}
                 onLockPrediction={handleLockPrediction}

@@ -7,6 +7,7 @@ import {
   DEFAULT_TTS_READ_CATEGORIES,
   SAFETY_PROFILE_GUIDANCE,
   computeEffectiveGlobalCooldownSec,
+  computeStageTransform,
   computeViewerRank,
   detectVoiceIntent,
   evaluateAiPacingBudget,
@@ -21,10 +22,12 @@ import {
   isValidAudioDataUrl,
   isValidAvatarDataUrl,
   normalizeSettingsPatch,
+  percentToPixelCoords,
   resolveRouletteSpin,
   resolveSlotsSpin,
   sanitizeCommandPrefix,
   sanitizeImportedBundle,
+  sanitizeOverlayDimensions,
   sanitizeOverlayLayout,
   sanitizeWidgetPosition,
   scrambleWord,
@@ -848,5 +851,47 @@ test('normalizeSettingsPatch validates ttsReadMode, sanitizes ttsReadCategories,
   assert.equal(negativeCooldown.ttsCooldownSec, 0);
 });
 
+test('computeStageTransform scales the canonical 1920x1080 stage accurately across 1080p, 1440p, editor preview, and non-16:9 viewports', () => {
+  const hd = computeStageTransform({ viewportWidth: 1920, viewportHeight: 1080 });
+  assert.equal(hd.scale, 1);
+  assert.equal(hd.offsetX, 0);
+  assert.equal(hd.offsetY, 0);
+  assert.equal(hd.renderedWidth, 1920);
+  assert.equal(hd.renderedHeight, 1080);
 
+  const qhd = computeStageTransform({ viewportWidth: 2560, viewportHeight: 1440 });
+  assert.ok(Math.abs(qhd.scale - 4 / 3) < 1e-6);
+  assert.equal(qhd.offsetX, 0);
+  assert.equal(qhd.offsetY, 0);
+  assert.ok(Math.abs(qhd.renderedWidth - 2560) < 1e-6);
+  assert.ok(Math.abs(qhd.renderedHeight - 1440) < 1e-6);
 
+  const preview = computeStageTransform({ viewportWidth: 960, viewportHeight: 540 });
+  assert.equal(preview.scale, 0.5);
+  assert.equal(preview.offsetX, 0);
+  assert.equal(preview.offsetY, 0);
+
+  const taller = computeStageTransform({ viewportWidth: 1920, viewportHeight: 1200 });
+  assert.equal(taller.scale, 1);
+  assert.equal(taller.offsetX, 0);
+  assert.equal(taller.offsetY, 60);
+});
+
+test('percentToPixelCoords and sanitizeOverlayDimensions map 1080p and 1440p coordinates cleanly', () => {
+  assert.deepEqual(percentToPixelCoords({ x: 50, y: 50, widthPct: 25 }, '1080p'), {
+    x: 960,
+    y: 540,
+    width: 480,
+  });
+  assert.deepEqual(percentToPixelCoords({ x: 50, y: 50, widthPct: 25 }, '1440p'), {
+    x: 1280,
+    y: 720,
+    width: 640,
+  });
+
+  assert.deepEqual(sanitizeOverlayDimensions(2560, 1440), { width: 2560, height: 1440 });
+  assert.deepEqual(sanitizeOverlayDimensions('2560', '1440'), { width: 2560, height: 1440 });
+  assert.deepEqual(sanitizeOverlayDimensions(1920, 1080), { width: 1920, height: 1080 });
+  assert.deepEqual(sanitizeOverlayDimensions(1280, 720), { width: 1920, height: 1080 });
+  assert.deepEqual(sanitizeOverlayDimensions(undefined, undefined), { width: 1920, height: 1080 });
+});

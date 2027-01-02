@@ -31,7 +31,15 @@ import {
   Wand2,
   Zap,
 } from 'lucide-react';
-import { DEFAULT_OVERLAY_LAYOUTS } from '../../server/utils/logic.ts';
+import {
+  BASE_OVERLAY_HEIGHT,
+  BASE_OVERLAY_WIDTH,
+  DEFAULT_OVERLAY_LAYOUTS,
+  OVERLAY_RESOLUTIONS,
+  computeStageTransform,
+  percentToPixelCoords,
+  type OverlayResolutionId,
+} from '../../server/utils/logic.ts';
 import type {
   AutomationActionType,
   AutomationRule,
@@ -198,6 +206,15 @@ export function ObsOverlaysTab({
   const [draft, setDraft] = useState<OverlayLayout>(() => ensureFullLayout(activeLayout));
   const [selectedWidget, setSelectedWidget] = useState<WidgetKey>('avatar');
   const [snapToGrid, setSnapToGrid] = useState(true);
+  const [targetRes, setTargetRes] = useState<OverlayResolutionId>(() => {
+    if (typeof window === 'undefined') return '1080p';
+    const saved = window.localStorage.getItem('bruiser_overlay_target_res');
+    return saved === '1440p' ? '1440p' : '1080p';
+  });
+  const [stageViewport, setStageViewport] = useState<{ w: number; h: number }>({
+    w: 960,
+    h: 540,
+  });
   const [dirty, setDirty] = useState(false);
   const [savingLayout, setSavingLayout] = useState(false);
   const [newLayoutName, setNewLayoutName] = useState('');
@@ -263,6 +280,32 @@ export function ObsOverlaysTab({
   }, [activeLayout]);
 
   useEffect(() => {
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem('bruiser_overlay_target_res', targetRes);
+    }
+  }, [targetRes]);
+
+  useEffect(() => {
+    if (subTab !== 'stage') return;
+    const el = canvasRef.current;
+    if (!el) return;
+    const updateSize = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        setStageViewport({ w: rect.width, h: rect.height });
+      }
+    };
+    updateSize();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(updateSize);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    window.addEventListener('resize', updateSize);
+    return () => window.removeEventListener('resize', updateSize);
+  }, [subTab]);
+
+  useEffect(() => {
     setBridgeType(settings.obsBridgeType || 'obs');
     setBridgeHost(settings.obsHost || '127.0.0.1');
     setBridgePort(settings.obsPort || (settings.obsBridgeType === 'streamlabs' ? 59650 : 4455));
@@ -296,11 +339,24 @@ export function ObsOverlaysTab({
   const activeWidgetPos = draft[selectedWidget];
   const botDisplayName = settings.botName || 'Bruiser';
 
+  const resMeta = OVERLAY_RESOLUTIONS[targetRes];
+  const stageTransform = computeStageTransform({
+    viewportWidth: stageViewport.w,
+    viewportHeight: stageViewport.h,
+    baseWidth: BASE_OVERLAY_WIDTH,
+    baseHeight: BASE_OVERLAY_HEIGHT,
+  });
+  const activeWidgetPx = percentToPixelCoords(activeWidgetPos, targetRes);
+  const editorFontSize = draft.fontSize || settings.overlayFontSize || 'md';
+  const editorLatestTextSize =
+    editorFontSize === 'lg' ? 'text-xl' : editorFontSize === 'sm' ? 'text-base' : 'text-lg';
+  const editorThemeBorder = accent.border;
+
   const overlaySources = [
     {
       id: 'all',
       title: 'Full Co-Host Stage (Follows Active Layout)',
-      description: `All enabled widgets in one 1920×1080 source: ${botDisplayName} avatar, subtitles, alerts, polls, counters, goals & song bar.`,
+      description: `All enabled widgets in one ${resMeta.width}×${resMeta.height} source: ${botDisplayName} avatar, subtitles, alerts, polls, counters, goals & song bar.`,
       query: '?overlay=all',
     },
     {
@@ -483,15 +539,23 @@ export function ObsOverlaysTab({
         body: JSON.stringify({
           sourceName: `${botDisplayName} AI Overlay`,
           overlayUrl: `${origin}/?overlay=all`,
+          width: resMeta.width,
+          height: resMeta.height,
         }),
       });
-      const data = (await res.json()) as { sceneName?: string; sourceName?: string; error?: string };
+      const data = (await res.json()) as {
+        sceneName?: string;
+        sourceName?: string;
+        width?: number;
+        height?: number;
+        error?: string;
+      };
       if (!res.ok) {
         setObsActionNotice(data.error || 'Could not add overlay source to OBS.');
         return;
       }
       setObsActionNotice(
-        `Added 1920×1080 Browser Source "${data.sourceName}" directly into OBS scene "${data.sceneName}"!`,
+        `Added ${data.width || resMeta.width}×${data.height || resMeta.height} Browser Source "${data.sourceName}" directly into OBS scene "${data.sceneName}"!`,
       );
       await loadObsSceneItems();
     } finally {
@@ -650,13 +714,13 @@ export function ObsOverlaysTab({
             </button>
 
             <a
-              href="/api/obs/scene-collection"
+              href={targetRes === '1440p' ? '/api/obs/scene-collection?res=1440p' : '/api/obs/scene-collection'}
               download="Bruiser-AI-OBS-Scene-Collection.json"
               className="px-3 py-2 rounded-lg bg-[#151722] hover:bg-white/10 border border-white/10 text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5"
-              title="Import into OBS Studio via Scene Collection → Import"
+              title={`Import ${resMeta.width}×${resMeta.height} setup into OBS Studio via Scene Collection → Import`}
             >
               <Sparkles className="w-3.5 h-3.5 text-violet-400" />
-              <span>OBS Scene Pack</span>
+              <span>OBS Scene Pack ({resMeta.label})</span>
             </a>
 
             <a
@@ -708,6 +772,37 @@ export function ObsOverlaysTab({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <div
+              role="group"
+              aria-label="Target screen resolution"
+              className="inline-flex items-center bg-[#0D0E15] border border-white/8 rounded-lg p-0.5"
+            >
+              {(['1080p', '1440p'] as OverlayResolutionId[]).map((resId) => {
+                const active = targetRes === resId;
+                return (
+                  <button
+                    key={resId}
+                    type="button"
+                    onClick={() => setTargetRes(resId)}
+                    title={`${OVERLAY_RESOLUTIONS[resId].width}×${OVERLAY_RESOLUTIONS[resId].height} target canvas`}
+                    className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
+                      active
+                        ? 'bg-violet-600 text-white'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {resId}
+                  </button>
+                );
+              })}
+            </div>
+
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#0D0E15] border border-white/8 text-[11px] font-mono-tabular text-slate-300">
+              <span>{resMeta.width}×{resMeta.height}</span>
+              <span className="text-slate-600">·</span>
+              <span className="text-slate-400">{Math.round(stageTransform.scale * 100)}% preview</span>
+            </span>
+
             <button
               type="button"
               onClick={() => setSnapToGrid((v) => !v)}
@@ -790,9 +885,10 @@ export function ObsOverlaysTab({
           </p>
         )}
 
-        {/* Interactive 16:9 Canvas */}
+        {/* Interactive True-Scale 16:9 Canvas (Canonical 1920x1080 Stage Matching Live OBS 1:1) */}
         <div
           ref={canvasRef}
+          data-testid="overlay-editor-canvas"
           className="relative w-full aspect-video rounded-xl border border-white/12 overflow-hidden select-none touch-none"
           style={{
             backgroundImage:
@@ -802,228 +898,319 @@ export function ObsOverlaysTab({
             backgroundColor: '#0b0c12',
           }}
         >
-          {/* Draggable Avatar Widget */}
+          {/* Inner Canonical 1920x1080 Stage — Exact 1:1 Match with ObsOverlayView */}
           <div
-            onPointerDown={(e) => handlePointerDown(e, 'avatar')}
-            onPointerMove={handlePointerMove}
-            onPointerUp={handlePointerUp}
+            data-testid="editor-canonical-stage"
             style={{
-              left: `${draft.avatar.x}%`,
-              top: `${draft.avatar.y}%`,
-              transform: `scale(${draft.avatar.scale})`,
+              position: 'absolute',
+              left: `${stageTransform.offsetX}px`,
+              top: `${stageTransform.offsetY}px`,
+              width: `${BASE_OVERLAY_WIDTH}px`,
+              height: `${BASE_OVERLAY_HEIGHT}px`,
+              transform: `scale(${stageTransform.scale})`,
               transformOrigin: 'top left',
             }}
-            className={`absolute cursor-grab active:cursor-grabbing rounded-2xl bg-[#0b0c14]/92 border px-3.5 py-2.5 transition-shadow ${
-              selectedWidget === 'avatar'
-                ? 'border-violet-400 ring-2 ring-violet-500/40 z-20'
-                : 'border-white/15 hover:border-white/30 z-10'
-            } ${draft.avatar.visible ? '' : 'opacity-35'}`}
           >
-            <div className="flex items-center justify-between gap-2 text-[10px] text-slate-400 mb-1">
-              <span className="inline-flex items-center gap-1 font-semibold text-violet-300">
-                <Move className="w-3 h-3" /> Avatar
-              </span>
-              <span className="font-mono-tabular">
-                {Math.round(draft.avatar.x)}%,{Math.round(draft.avatar.y)}%
-              </span>
-            </div>
-            <AvatarStage
-              avatarId={settings.avatarId}
-              expression={expression}
-              botName={botDisplayName}
-              size="sm"
-              customIdleUrl={settings.customAvatarIdleUrl}
-              customTalkingUrl={settings.customAvatarTalkingUrl}
-              customHypedUrl={settings.customAvatarHypedUrl}
-              customSarcasticUrl={settings.customAvatarSarcasticUrl}
-              customAlertUrl={settings.customAvatarAlertUrl}
+            {/* Subtle 16:9 Action-Safe Border (5% margin) */}
+            <div
+              className="pointer-events-none absolute inset-[5%] border border-dashed border-white/8 rounded-lg"
+              aria-hidden="true"
             />
-          </div>
 
-          {/* Draggable Event Alerts Widget */}
-          <div
-            onPointerDown={(e) => handlePointerDown(e, 'events')}
-            onPointerMove={handlePointerMove}
-            onPointerUp={handlePointerUp}
-            style={{
-              left: `${draft.events.x}%`,
-              top: `${draft.events.y}%`,
-              width: `${draft.events.widthPct}%`,
-              transform: `scale(${draft.events.scale})`,
-              transformOrigin: 'top left',
-            }}
-            className={`absolute cursor-grab active:cursor-grabbing rounded-xl bg-[#0b0c14]/92 border px-3.5 py-2.5 ${
-              selectedWidget === 'events'
-                ? 'border-violet-400 ring-2 ring-violet-500/40 z-20'
-                : `${accent.border} z-10`
-            } ${draft.events.visible ? '' : 'opacity-35'}`}
-          >
-            <div className="flex items-center justify-between text-[10px] mb-0.5">
-              <span className={`inline-flex items-center gap-1 font-semibold ${accent.text}`}>
-                <Move className="w-3 h-3" /> Event Alerts &amp; Shoutouts
-              </span>
-              <span className="font-mono-tabular text-slate-400">
-                {Math.round(draft.events.x)}%,{Math.round(draft.events.y)}%
-              </span>
-            </div>
-            <p className="text-[11px] text-slate-200 leading-snug">
-              EventSub alerts, Trivia winners &amp; !so shoutouts appear here.
-            </p>
-          </div>
+            {/* Draggable Avatar Widget */}
+            {(() => {
+              const px = percentToPixelCoords(draft.avatar, targetRes);
+              return (
+                <div
+                  onPointerDown={(e) => handlePointerDown(e, 'avatar')}
+                  onPointerMove={handlePointerMove}
+                  onPointerUp={handlePointerUp}
+                  style={{
+                    left: `${draft.avatar.x}%`,
+                    top: `${draft.avatar.y}%`,
+                    transform: `scale(${draft.avatar.scale})`,
+                    transformOrigin: 'top left',
+                  }}
+                  className={`absolute cursor-grab active:cursor-grabbing bg-[#0b0c14]/90 border rounded-2xl px-5 py-4 backdrop-blur-md transition-shadow ${
+                    selectedWidget === 'avatar'
+                      ? 'border-violet-400 ring-4 ring-violet-500/40 z-20'
+                      : 'border-white/15 hover:border-white/30 z-10'
+                  } ${draft.avatar.visible ? '' : 'opacity-35'}`}
+                >
+                  <div className={`pointer-events-none absolute ${draft.avatar.y < 4 ? '-bottom-9' : '-top-9'} left-0 whitespace-nowrap inline-flex items-center gap-2 px-2.5 py-1 rounded-md bg-[#0b0c14]/95 border border-white/15 text-[18px] leading-none text-slate-300`}>
+                    <Move className="w-4 h-4 text-violet-300" />
+                    <span className="font-semibold text-violet-300">Avatar</span>
+                    <span className="font-mono-tabular text-slate-400">
+                      {px.x},{px.y}px
+                    </span>
+                  </div>
+                  <AvatarStage
+                    avatarId={settings.avatarId}
+                    expression={expression}
+                    botName={botDisplayName}
+                    size="md"
+                    customIdleUrl={settings.customAvatarIdleUrl}
+                    customTalkingUrl={settings.customAvatarTalkingUrl}
+                    customHypedUrl={settings.customAvatarHypedUrl}
+                    customSarcasticUrl={settings.customAvatarSarcasticUrl}
+                    customAlertUrl={settings.customAvatarAlertUrl}
+                  />
+                </div>
+              );
+            })()}
 
-          {/* Draggable Poll / Prediction Widget */}
-          <div
-            onPointerDown={(e) => handlePointerDown(e, 'poll')}
-            onPointerMove={handlePointerMove}
-            onPointerUp={handlePointerUp}
-            style={{
-              left: `${draft.poll.x}%`,
-              top: `${draft.poll.y}%`,
-              width: `${draft.poll.widthPct}%`,
-              transform: `scale(${draft.poll.scale})`,
-              transformOrigin: 'top left',
-            }}
-            className={`absolute cursor-grab active:cursor-grabbing rounded-xl bg-[#0b0c14]/92 border px-3.5 py-2.5 ${
-              selectedWidget === 'poll'
-                ? 'border-violet-400 ring-2 ring-violet-500/40 z-20'
-                : `${accent.border} z-10`
-            } ${draft.poll.visible ? '' : 'opacity-35'}`}
-          >
-            <div className="flex items-center justify-between text-[10px] mb-1">
-              <span className={`inline-flex items-center gap-1 font-semibold ${accent.text}`}>
-                <BarChart3 className="w-3 h-3" /> Poll &amp; Predictions
-              </span>
-              <span className="font-mono-tabular text-slate-400">
-                {Math.round(draft.poll.x)}%,{Math.round(draft.poll.y)}%
-              </span>
-            </div>
-            <p className="text-[11px] text-white font-medium mb-1">Will we clutch this match?</p>
-            <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
-              <div className="h-full w-2/3 bg-violet-500 rounded-full" />
-            </div>
-          </div>
+            {/* Draggable Event Alerts Widget */}
+            {(() => {
+              const px = percentToPixelCoords(draft.events, targetRes);
+              return (
+                <div
+                  onPointerDown={(e) => handlePointerDown(e, 'events')}
+                  onPointerMove={handlePointerMove}
+                  onPointerUp={handlePointerUp}
+                  style={{
+                    left: `${draft.events.x}%`,
+                    top: `${draft.events.y}%`,
+                    width: `${draft.events.widthPct}%`,
+                    transform: `scale(${draft.events.scale})`,
+                    transformOrigin: 'top left',
+                  }}
+                  className={`absolute cursor-grab active:cursor-grabbing bg-[#0b0c14]/92 border rounded-xl px-5 py-4 shadow-2xl backdrop-blur-md ${
+                    selectedWidget === 'events'
+                      ? 'border-violet-400 ring-4 ring-violet-500/40 z-20'
+                      : `${editorThemeBorder} z-10`
+                  } ${draft.events.visible ? '' : 'opacity-35'}`}
+                >
+                  <div className={`pointer-events-none absolute ${draft.events.y < 4 ? '-bottom-9' : '-top-9'} left-0 whitespace-nowrap inline-flex items-center gap-2 px-2.5 py-1 rounded-md bg-[#0b0c14]/95 border border-white/15 text-[18px] leading-none text-slate-300`}>
+                    <Move className="w-4 h-4 text-violet-300" />
+                    <span className={`font-semibold ${accent.text}`}>Alerts</span>
+                    <span className="font-mono-tabular text-slate-400">
+                      {px.x},{px.y}px
+                    </span>
+                  </div>
+                  <div className={`flex items-center gap-2 text-xs font-medium ${accent.text} mb-1`}>
+                    <Bell className="w-3.5 h-3.5" />
+                    <span>Event Alerts &amp; Shoutouts</span>
+                  </div>
+                  <p className="text-sm font-medium text-slate-100 leading-snug">
+                    EventSub alerts, Trivia winners &amp; !so shoutouts appear here.
+                  </p>
+                </div>
+              );
+            })()}
 
-          {/* Draggable Counters Widget */}
-          <div
-            onPointerDown={(e) => handlePointerDown(e, 'counters')}
-            onPointerMove={handlePointerMove}
-            onPointerUp={handlePointerUp}
-            style={{
-              left: `${draft.counters.x}%`,
-              top: `${draft.counters.y}%`,
-              width: `${draft.counters.widthPct}%`,
-              transform: `scale(${draft.counters.scale})`,
-              transformOrigin: 'top left',
-            }}
-            className={`absolute cursor-grab active:cursor-grabbing rounded-xl bg-[#0b0c14]/92 border px-3 py-2 ${
-              selectedWidget === 'counters'
-                ? 'border-violet-400 ring-2 ring-violet-500/40 z-20'
-                : `${accent.border} z-10`
-            } ${draft.counters.visible ? '' : 'opacity-35'}`}
-          >
-            <div className="flex items-center justify-between text-[10px] mb-1">
-              <span className={`inline-flex items-center gap-1 font-semibold ${accent.text}`}>
-                <Skull className="w-3 h-3" /> Counters
-              </span>
-              <span className="font-mono-tabular text-slate-400">
-                {Math.round(draft.counters.x)}%,{Math.round(draft.counters.y)}%
-              </span>
-            </div>
-            <div className="flex items-center gap-3 text-[11px] text-slate-200 font-mono-tabular">
-              <span>Deaths: 4</span>
-              <span>Wins: 7</span>
-            </div>
-          </div>
+            {/* Draggable Poll / Prediction Widget */}
+            {(() => {
+              const px = percentToPixelCoords(draft.poll, targetRes);
+              return (
+                <div
+                  onPointerDown={(e) => handlePointerDown(e, 'poll')}
+                  onPointerMove={handlePointerMove}
+                  onPointerUp={handlePointerUp}
+                  style={{
+                    left: `${draft.poll.x}%`,
+                    top: `${draft.poll.y}%`,
+                    width: `${draft.poll.widthPct}%`,
+                    transform: `scale(${draft.poll.scale})`,
+                    transformOrigin: 'top left',
+                  }}
+                  className={`absolute cursor-grab active:cursor-grabbing bg-[#0b0c14]/92 border rounded-2xl px-5 py-4 shadow-2xl backdrop-blur-md ${
+                    selectedWidget === 'poll'
+                      ? 'border-violet-400 ring-4 ring-violet-500/40 z-20'
+                      : `${editorThemeBorder} z-10`
+                  } ${draft.poll.visible ? '' : 'opacity-35'}`}
+                >
+                  <div className={`pointer-events-none absolute ${draft.poll.y < 4 ? '-bottom-9' : '-top-9'} left-0 whitespace-nowrap inline-flex items-center gap-2 px-2.5 py-1 rounded-md bg-[#0b0c14]/95 border border-white/15 text-[18px] leading-none text-slate-300`}>
+                    <BarChart3 className="w-4 h-4 text-violet-300" />
+                    <span className={`font-semibold ${accent.text}`}>Poll &amp; Bets</span>
+                    <span className="font-mono-tabular text-slate-400">
+                      {px.x},{px.y}px
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <span className={`inline-flex items-center gap-1.5 text-xs font-semibold ${accent.text}`}>
+                      <BarChart3 className="w-3.5 h-3.5" />
+                      <span>Live Chat Poll</span>
+                    </span>
+                    <span className="font-mono-tabular text-[11px] text-slate-400">24 votes</span>
+                  </div>
+                  <p className="text-sm font-semibold text-white mb-3">Will we clutch this match?</p>
+                  <div className="space-y-2">
+                    <div className="h-2 rounded-full bg-white/10 overflow-hidden">
+                      <div className="h-full w-2/3 bg-violet-500 rounded-full" />
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
 
-          {/* Draggable Stream Goals Widget */}
-          <div
-            onPointerDown={(e) => handlePointerDown(e, 'goals')}
-            onPointerMove={handlePointerMove}
-            onPointerUp={handlePointerUp}
-            style={{
-              left: `${draft.goals.x}%`,
-              top: `${draft.goals.y}%`,
-              width: `${draft.goals.widthPct}%`,
-              transform: `scale(${draft.goals.scale})`,
-              transformOrigin: 'top left',
-            }}
-            className={`absolute cursor-grab active:cursor-grabbing rounded-xl bg-[#0b0c14]/92 border px-3 py-2 ${
-              selectedWidget === 'goals'
-                ? 'border-violet-400 ring-2 ring-violet-500/40 z-20'
-                : `${accent.border} z-10`
-            } ${draft.goals.visible ? '' : 'opacity-35'}`}
-          >
-            <div className="flex items-center justify-between text-[10px] mb-1">
-              <span className={`inline-flex items-center gap-1 font-semibold ${accent.text}`}>
-                <Target className="w-3 h-3" /> Stream Goals
-              </span>
-              <span className="font-mono-tabular text-slate-400">
-                {Math.round(draft.goals.x)}%,{Math.round(draft.goals.y)}%
-              </span>
-            </div>
-            <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
-              <div className="h-full w-1/2 bg-emerald-400 rounded-full" />
-            </div>
-          </div>
+            {/* Draggable Counters Widget */}
+            {(() => {
+              const px = percentToPixelCoords(draft.counters, targetRes);
+              return (
+                <div
+                  onPointerDown={(e) => handlePointerDown(e, 'counters')}
+                  onPointerMove={handlePointerMove}
+                  onPointerUp={handlePointerUp}
+                  style={{
+                    left: `${draft.counters.x}%`,
+                    top: `${draft.counters.y}%`,
+                    width: `${draft.counters.widthPct}%`,
+                    transform: `scale(${draft.counters.scale})`,
+                    transformOrigin: 'top left',
+                  }}
+                  className={`absolute cursor-grab active:cursor-grabbing bg-[#0b0c14]/92 border rounded-2xl px-4 py-3 shadow-2xl backdrop-blur-md ${
+                    selectedWidget === 'counters'
+                      ? 'border-violet-400 ring-4 ring-violet-500/40 z-20'
+                      : `${editorThemeBorder} z-10`
+                  } ${draft.counters.visible ? '' : 'opacity-35'}`}
+                >
+                  <div className={`pointer-events-none absolute ${draft.counters.y < 4 ? '-bottom-9' : '-top-9'} left-0 whitespace-nowrap inline-flex items-center gap-2 px-2.5 py-1 rounded-md bg-[#0b0c14]/95 border border-white/15 text-[18px] leading-none text-slate-300`}>
+                    <Skull className="w-4 h-4 text-violet-300" />
+                    <span className={`font-semibold ${accent.text}`}>Counters</span>
+                    <span className="font-mono-tabular text-slate-400">
+                      {px.x},{px.y}px
+                    </span>
+                  </div>
+                  <div className={`flex items-center gap-1.5 text-[11px] font-semibold ${accent.text} mb-2`}>
+                    <Skull className="w-3.5 h-3.5" />
+                    <span>Stream Counters</span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="bg-white/5 border border-white/8 rounded-xl px-3 py-2 flex items-center justify-between gap-2">
+                      <span className="text-xs text-slate-300 truncate">Deaths</span>
+                      <span className="font-mono-tabular text-base font-bold text-white">4</span>
+                    </div>
+                    <div className="bg-white/5 border border-white/8 rounded-xl px-3 py-2 flex items-center justify-between gap-2">
+                      <span className="text-xs text-slate-300 truncate">Wins</span>
+                      <span className="font-mono-tabular text-base font-bold text-white">7</span>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
 
-          {/* Draggable Now Playing Widget */}
-          <div
-            onPointerDown={(e) => handlePointerDown(e, 'nowPlaying')}
-            onPointerMove={handlePointerMove}
-            onPointerUp={handlePointerUp}
-            style={{
-              left: `${draft.nowPlaying.x}%`,
-              top: `${draft.nowPlaying.y}%`,
-              width: `${draft.nowPlaying.widthPct}%`,
-              transform: `scale(${draft.nowPlaying.scale})`,
-              transformOrigin: 'top left',
-            }}
-            className={`absolute cursor-grab active:cursor-grabbing rounded-xl bg-[#0b0c14]/92 border px-3 py-2 ${
-              selectedWidget === 'nowPlaying'
-                ? 'border-violet-400 ring-2 ring-violet-500/40 z-20'
-                : `${accent.border} z-10`
-            } ${draft.nowPlaying.visible ? '' : 'opacity-35'}`}
-          >
-            <div className="flex items-center justify-between text-[10px] mb-0.5">
-              <span className={`inline-flex items-center gap-1 font-semibold ${accent.text}`}>
-                <Music className="w-3 h-3" /> Now Playing
-              </span>
-              <span className="font-mono-tabular text-slate-400">
-                {Math.round(draft.nowPlaying.x)}%,{Math.round(draft.nowPlaying.y)}%
-              </span>
-            </div>
-            <p className="text-[11px] text-slate-200 truncate">Synthwave Beats · !sr queue</p>
-          </div>
+            {/* Draggable Stream Goals Widget */}
+            {(() => {
+              const px = percentToPixelCoords(draft.goals, targetRes);
+              return (
+                <div
+                  onPointerDown={(e) => handlePointerDown(e, 'goals')}
+                  onPointerMove={handlePointerMove}
+                  onPointerUp={handlePointerUp}
+                  style={{
+                    left: `${draft.goals.x}%`,
+                    top: `${draft.goals.y}%`,
+                    width: `${draft.goals.widthPct}%`,
+                    transform: `scale(${draft.goals.scale})`,
+                    transformOrigin: 'top left',
+                  }}
+                  className={`absolute cursor-grab active:cursor-grabbing bg-[#0b0c14]/92 border rounded-2xl px-4 py-3 shadow-2xl backdrop-blur-md space-y-2.5 ${
+                    selectedWidget === 'goals'
+                      ? 'border-violet-400 ring-4 ring-violet-500/40 z-20'
+                      : `${editorThemeBorder} z-10`
+                  } ${draft.goals.visible ? '' : 'opacity-35'}`}
+                >
+                  <div className={`pointer-events-none absolute ${draft.goals.y < 4 ? '-bottom-9' : '-top-9'} left-0 whitespace-nowrap inline-flex items-center gap-2 px-2.5 py-1 rounded-md bg-[#0b0c14]/95 border border-white/15 text-[18px] leading-none text-slate-300`}>
+                    <Target className="w-4 h-4 text-violet-300" />
+                    <span className={`font-semibold ${accent.text}`}>Goals</span>
+                    <span className="font-mono-tabular text-slate-400">
+                      {px.x},{px.y}px
+                    </span>
+                  </div>
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className={`inline-flex items-center gap-1.5 font-semibold ${accent.text} truncate`}>
+                        <Target className="w-3.5 h-3.5 shrink-0" />
+                        <span className="truncate text-white">Follower Goal</span>
+                      </span>
+                      <span className="font-mono-tabular text-slate-200 shrink-0 ml-2">50 / 100 (50%)</span>
+                    </div>
+                    <div className="h-2 rounded-full bg-white/10 overflow-hidden">
+                      <div className="h-full w-1/2 bg-emerald-400 rounded-full" />
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
 
-          {/* Draggable Subtitles Widget */}
-          <div
-            onPointerDown={(e) => handlePointerDown(e, 'subtitles')}
-            onPointerMove={handlePointerMove}
-            onPointerUp={handlePointerUp}
-            style={{
-              left: `${draft.subtitles.x}%`,
-              top: `${draft.subtitles.y}%`,
-              width: `${draft.subtitles.widthPct}%`,
-              transform: `scale(${draft.subtitles.scale})`,
-              transformOrigin: 'top left',
-            }}
-            className={`absolute cursor-grab active:cursor-grabbing rounded-xl bg-[#0b0c14]/92 border px-4 py-2.5 ${
-              selectedWidget === 'subtitles'
-                ? 'border-violet-400 ring-2 ring-violet-500/40 z-20'
-                : `${accent.border} z-10`
-            } ${draft.subtitles.visible ? '' : 'opacity-35'}`}
-          >
-            <div className="flex items-center justify-between text-[10px] mb-0.5">
-              <span className={`inline-flex items-center gap-1 font-semibold ${accent.text}`}>
-                <Move className="w-3 h-3" /> {botDisplayName} Subtitles
-              </span>
-              <span className="font-mono-tabular text-slate-400">
-                {Math.round(draft.subtitles.x)}%,{Math.round(draft.subtitles.y)}%
-              </span>
-            </div>
-            <p className="text-xs text-white truncate">
-              Live AI subtitles render here whenever {botDisplayName} speaks on stream.
-            </p>
+            {/* Draggable Now Playing Widget */}
+            {(() => {
+              const px = percentToPixelCoords(draft.nowPlaying, targetRes);
+              return (
+                <div
+                  onPointerDown={(e) => handlePointerDown(e, 'nowPlaying')}
+                  onPointerMove={handlePointerMove}
+                  onPointerUp={handlePointerUp}
+                  style={{
+                    left: `${draft.nowPlaying.x}%`,
+                    top: `${draft.nowPlaying.y}%`,
+                    width: `${draft.nowPlaying.widthPct}%`,
+                    transform: `scale(${draft.nowPlaying.scale})`,
+                    transformOrigin: 'top left',
+                  }}
+                  className={`absolute cursor-grab active:cursor-grabbing bg-[#0b0c14]/92 border rounded-2xl px-4 py-3 shadow-2xl backdrop-blur-md ${
+                    selectedWidget === 'nowPlaying'
+                      ? 'border-violet-400 ring-4 ring-violet-500/40 z-20'
+                      : `${editorThemeBorder} z-10`
+                  } ${draft.nowPlaying.visible ? '' : 'opacity-35'}`}
+                >
+                  <div className={`pointer-events-none absolute ${draft.nowPlaying.y < 4 ? '-bottom-9' : '-top-9'} left-0 whitespace-nowrap inline-flex items-center gap-2 px-2.5 py-1 rounded-md bg-[#0b0c14]/95 border border-white/15 text-[18px] leading-none text-slate-300`}>
+                    <Music className="w-4 h-4 text-violet-300" />
+                    <span className={`font-semibold ${accent.text}`}>Now Playing</span>
+                    <span className="font-mono-tabular text-slate-400">
+                      {px.x},{px.y}px
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 text-[11px] mb-1">
+                    <span className={`inline-flex items-center gap-1.5 font-semibold ${accent.text}`}>
+                      <Music className="w-3.5 h-3.5" />
+                      <span>Now Playing</span>
+                    </span>
+                    <span className="font-mono-tabular text-slate-400">+2 in queue</span>
+                  </div>
+                  <p className="text-sm font-semibold text-white truncate">Synthwave Beats</p>
+                  <p className="text-[11px] text-slate-400 truncate mt-0.5">Requested by Chat (!sr)</p>
+                </div>
+              );
+            })()}
+
+            {/* Draggable Subtitles Widget */}
+            {(() => {
+              const px = percentToPixelCoords(draft.subtitles, targetRes);
+              return (
+                <div
+                  onPointerDown={(e) => handlePointerDown(e, 'subtitles')}
+                  onPointerMove={handlePointerMove}
+                  onPointerUp={handlePointerUp}
+                  style={{
+                    left: `${draft.subtitles.x}%`,
+                    top: `${draft.subtitles.y}%`,
+                    width: `${draft.subtitles.widthPct}%`,
+                    transform: `scale(${draft.subtitles.scale})`,
+                    transformOrigin: 'top left',
+                  }}
+                  className={`absolute cursor-grab active:cursor-grabbing bg-[#0b0c14]/92 border rounded-2xl px-6 py-4 backdrop-blur-md shadow-xl ${
+                    selectedWidget === 'subtitles'
+                      ? 'border-violet-400 ring-4 ring-violet-500/40 z-20'
+                      : `${editorThemeBorder} z-10`
+                  } ${draft.subtitles.visible ? '' : 'opacity-35'}`}
+                >
+                  <div className={`pointer-events-none absolute ${draft.subtitles.y < 4 ? '-bottom-9' : '-top-9'} left-0 whitespace-nowrap inline-flex items-center gap-2 px-2.5 py-1 rounded-md bg-[#0b0c14]/95 border border-white/15 text-[18px] leading-none text-slate-300`}>
+                    <Move className="w-4 h-4 text-violet-300" />
+                    <span className={`font-semibold ${accent.text}`}>{botDisplayName} Subtitles</span>
+                    <span className="font-mono-tabular text-slate-400">
+                      {px.x},{px.y}px
+                    </span>
+                  </div>
+                  <div className={`flex items-center justify-between gap-3 text-xs font-semibold ${accent.text} mb-1.5`}>
+                    <span>{botDisplayName}</span>
+                  </div>
+                  <p className={`font-medium leading-relaxed text-white ${editorLatestTextSize}`}>
+                    Live AI subtitles render here whenever {botDisplayName} speaks on stream.
+                  </p>
+                </div>
+              );
+            })()}
           </div>
         </div>
 
@@ -1082,7 +1269,9 @@ export function ObsOverlaysTab({
               <div>
                 <div className="flex justify-between text-xs mb-1">
                   <span className="text-slate-400">Width</span>
-                  <span className="font-mono-tabular text-violet-300">{activeWidgetPos.widthPct}%</span>
+                  <span className="font-mono-tabular text-violet-300">
+                    {activeWidgetPos.widthPct}% ({activeWidgetPx.width}px @ {resMeta.label})
+                  </span>
                 </div>
                 <input
                   type="range"
@@ -1095,6 +1284,9 @@ export function ObsOverlaysTab({
                 />
               </div>
             </div>
+            <p className="text-[11px] font-mono-tabular text-slate-400">
+              {resMeta.label} position: X {activeWidgetPx.x}px, Y {activeWidgetPx.y}px (identical proportions on both 1920×1080 and 2560×1440)
+            </p>
           </div>
 
           <div className="bg-[#151722] border border-white/8 rounded-xl p-4 grid grid-cols-1 sm:grid-cols-3 gap-3">

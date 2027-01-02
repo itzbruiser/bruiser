@@ -129,21 +129,27 @@ export function buildSystemInstruction(settings: BruiserSettings, channelName: s
   return lines.join('\n');
 }
 
+const EMOTION_TAG_RE = /\[(SPEAKING|HYPED|SARCASTIC|ALERT|THINKING|IDLE)\]\s*/gi;
+
 function parseEmotionTag(
   raw: string,
   defaultExpression: AvatarExpression = 'speaking',
 ): { text: string; expression: AvatarExpression } {
   const trimmed = raw.trim();
-  const match = /^\[(SPEAKING|HYPED|SARCASTIC|ALERT|THINKING|IDLE)\]\s*(.*)$/i.exec(trimmed);
-  if (!match) {
-    return { text: trimmed, expression: defaultExpression };
-  }
-  const tag = match[1].toLowerCase();
+  const firstMatch = /\[(SPEAKING|HYPED|SARCASTIC|ALERT|THINKING|IDLE)\]/i.exec(trimmed);
+  const tag = firstMatch ? firstMatch[1].toLowerCase() : '';
   const expression: AvatarExpression =
     tag === 'hyped' || tag === 'sarcastic' || tag === 'alert' || tag === 'thinking'
       ? tag
-      : 'speaking';
-  return { text: match[2].trim(), expression };
+      : tag === 'speaking' || tag === 'idle'
+        ? 'speaking'
+        : defaultExpression;
+
+  const cleaned = trimmed
+    .replace(EMOTION_TAG_RE, '')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+  return { text: cleaned, expression };
 }
 
 function extractTokenStats(interaction: unknown): {
@@ -171,10 +177,27 @@ function extractTokenStats(interaction: unknown): {
   return { promptTokens, completionTokens, totalTokens };
 }
 
+const API_TIMEOUT_MS = 15_000;
+
+function isTimeoutError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const name = (err as { name?: string }).name || '';
+  const message = (err as { message?: string }).message || '';
+  return (
+    name === 'TimeoutError' ||
+    name === 'AbortError' ||
+    /timed out|aborted/i.test(message)
+  );
+}
+
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => {
-      reject(new Error(`${label} timed out after ${Math.round(ms / 1000)}s`));
+      reject(
+        new Error(
+          `${label} timed out after ${Math.round(ms / 1000)}s — recovered and ready for the next message.`,
+        ),
+      );
     }, ms);
     promise.then(
       (val) => {
@@ -226,7 +249,7 @@ async function callOllamaChat(params: {
     resp = await fetch(`${baseUrl}/api/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      signal: AbortSignal.timeout(25000),
+      signal: AbortSignal.timeout(API_TIMEOUT_MS),
       body: JSON.stringify({
         model: params.model || 'llama3.2',
         stream: false,
@@ -237,7 +260,12 @@ async function callOllamaChat(params: {
         ],
       }),
     });
-  } catch {
+  } catch (err) {
+    if (isTimeoutError(err)) {
+      throw new Error(
+        `Ollama timed out after ${Math.round(API_TIMEOUT_MS / 1000)}s — recovered and ready for the next message.`,
+      );
+    }
     throw new Error(
       `Could not reach local Ollama at ${baseUrl}. Install Ollama from https://ollama.com, run "ollama pull ${params.model || 'llama3.2'}", and make sure Ollama is running.`,
     );
@@ -285,22 +313,32 @@ async function callOpenAiChat(params: {
   }
   const baseUrl = (process.env['OPENAI_BASE_URL'] || 'https://api.openai.com/v1').replace(/\/+$/, '');
   const safeModel = OPENAI_MODELS.has(params.model) ? params.model : 'gpt-4o-mini';
-  const resp = await fetch(`${baseUrl}/chat/completions`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${apiKey}`,
-    },
-    signal: AbortSignal.timeout(25000),
-    body: JSON.stringify({
-      model: safeModel,
-      ...(params.jsonMode ? { response_format: { type: 'json_object' } } : {}),
-      messages: [
-        { role: 'system', content: params.system },
-        { role: 'user', content: params.userPrompt },
-      ],
-    }),
-  });
+  let resp: Response;
+  try {
+    resp = await fetch(`${baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      signal: AbortSignal.timeout(API_TIMEOUT_MS),
+      body: JSON.stringify({
+        model: safeModel,
+        ...(params.jsonMode ? { response_format: { type: 'json_object' } } : {}),
+        messages: [
+          { role: 'system', content: params.system },
+          { role: 'user', content: params.userPrompt },
+        ],
+      }),
+    });
+  } catch (err) {
+    if (isTimeoutError(err)) {
+      throw new Error(
+        `OpenAI timed out after ${Math.round(API_TIMEOUT_MS / 1000)}s — recovered and ready for the next message.`,
+      );
+    }
+    throw err;
+  }
 
   const data = (await resp.json()) as {
     choices?: Array<{ message?: { content?: string } }>;
@@ -407,7 +445,7 @@ export async function generateCoHostReply(
           : {}),
         store: false,
       }),
-      25000,
+      API_TIMEOUT_MS,
       'AI response',
     );
     tokens = extractTokenStats(interaction);
@@ -524,7 +562,7 @@ export async function generateTriviaRound(
             }
           : {}),
       }),
-      25000,
+      API_TIMEOUT_MS,
       'Trivia generation',
     );
     totalTokens = extractTokenStats(interaction).totalTokens;
@@ -593,7 +631,7 @@ export async function generateSpeechAudio(params: {
       },
       store: false,
     }),
-    20000,
+    API_TIMEOUT_MS,
     'Gemini TTS',
   );
 
@@ -651,7 +689,7 @@ export async function analyzeScreenSnapshot(params: {
       },
       store: false,
     }),
-    25000,
+    API_TIMEOUT_MS,
     'Screen vision reaction',
   );
 

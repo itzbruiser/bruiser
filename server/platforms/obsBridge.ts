@@ -781,12 +781,14 @@ export class ObsStreamlabsBridge {
     });
   }
 
-  /** One-click auto-add a 1920x1080 Browser Source for the Bruiser AI overlay into the active OBS scene. */
+  /** One-click auto-add a 1920x1080 or 2560x1440 Browser Source for the Bruiser AI overlay into the active OBS scene. */
   async addBruiserBrowserSource(
     overlayUrl: string,
     sourceName = 'Bruiser AI Overlay',
     sceneName?: string,
-  ): Promise<{ sceneName: string; sourceName: string; created: boolean }> {
+    width = 1920,
+    height = 1080,
+  ): Promise<{ sceneName: string; sourceName: string; created: boolean; width: number; height: number }> {
     if (!this.status.connected || this.type !== 'obs') {
       throw new Error('Connect OBS Studio WebSocket first to auto-add the Browser Source.');
     }
@@ -794,6 +796,8 @@ export class ObsStreamlabsBridge {
     if (!targetScene) {
       throw new Error('OBS Studio has no active scene available.');
     }
+    const safeW = width === 2560 && height === 1440 ? 2560 : 1920;
+    const safeH = safeW === 2560 ? 1440 : 1080;
 
     const existingItems = await this.getSceneItems(targetScene);
     const alreadyExists = existingItems.find(
@@ -804,14 +808,14 @@ export class ObsStreamlabsBridge {
         inputName: alreadyExists.sourceName,
         inputSettings: {
           url: overlayUrl,
-          width: 1920,
-          height: 1080,
+          width: safeW,
+          height: safeH,
           reroute_audio: true,
         },
         overlay: true,
       });
       await this.setSceneItemEnabled(targetScene, alreadyExists.sceneItemId, true);
-      return { sceneName: targetScene, sourceName: alreadyExists.sourceName, created: false };
+      return { sceneName: targetScene, sourceName: alreadyExists.sourceName, created: false, width: safeW, height: safeH };
     }
 
     await this.obsRequest('CreateInput', {
@@ -820,8 +824,8 @@ export class ObsStreamlabsBridge {
       inputKind: 'browser_source',
       inputSettings: {
         url: overlayUrl,
-        width: 1920,
-        height: 1080,
+        width: safeW,
+        height: safeH,
         fps_custom: false,
         shutdown: false,
         restart_when_active: false,
@@ -829,14 +833,21 @@ export class ObsStreamlabsBridge {
       },
       sceneItemEnabled: true,
     });
-    return { sceneName: targetScene, sourceName, created: true };
+    return { sceneName: targetScene, sourceName, created: true, width: safeW, height: safeH };
   }
 }
 
-/** Build a ready-to-import OBS Studio Scene Collection JSON containing the pre-configured 1920x1080 overlay. */
-export function buildObsSceneCollectionJson(baseUrl: string, botName = 'Bruiser'): Record<string, unknown> {
+/** Build a ready-to-import OBS Studio Scene Collection JSON containing the pre-configured 1080p or 1440p overlay. */
+export function buildObsSceneCollectionJson(
+  baseUrl: string,
+  botName = 'Bruiser',
+  width = 1920,
+  height = 1080,
+): Record<string, unknown> {
   const cleanBase = baseUrl.replace(/\/+$/, '');
   const safeBot = (botName || 'Bruiser').trim();
+  const safeW = width === 2560 && height === 1440 ? 2560 : 1920;
+  const safeH = safeW === 2560 ? 1440 : 1080;
   return {
     name: `Bruiser AI — ${safeBot} Stage`,
     current_scene: 'Live Stage',
@@ -887,8 +898,8 @@ export function buildObsSceneCollectionJson(baseUrl: string, botName = 'Bruiser'
         name: `${safeBot} Full Overlay`,
         settings: {
           url: `${cleanBase}/?overlay=all`,
-          width: 1920,
-          height: 1080,
+          width: safeW,
+          height: safeH,
           reroute_audio: true,
           shutdown: false,
         },

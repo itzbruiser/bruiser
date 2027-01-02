@@ -10,7 +10,7 @@
 
 ## Why Streamers Use Bruiser AI
 
-- **1-Click Windows `.exe` Installer (Zero PowerShell):** Download `Bruiser-AI-Setup-v0.6.0.exe` from [GitHub Releases](https://github.com/itzbruiser/bruiser/releases). It bundles a portable Node.js 22 runtime, creates your Desktop shortcut, includes a point-and-click **Setup Helper** for your free API key, and supports **1-click in-app auto-updates**.
+- **1-Click Windows `.exe` Installer (Zero PowerShell):** Download `Bruiser-AI-Setup-v0.6.1.exe` from [GitHub Releases](https://github.com/itzbruiser/bruiser/releases). It bundles a portable Node.js 22 runtime, creates your Desktop shortcut, includes a point-and-click **Setup Helper** for your free API key, and supports **1-click in-app auto-updates**.
 - **Animated Co-Host Avatars & 5-Slot PNGTuber:** Choose between the audio-reactive 2D **Bruiser Live** avatar, three animated high-res studio co-hosts (**Vanguard**, **Strategist**, **Phantom**) with mouth movement and expression reactions, or upload your own 5-slot PNGTuber art.
 - **Deep OBS Studio & Streamlabs Integration:** Drag-and-drop **16:9 Visual Overlay Editor** with saved layouts, **1-click "Add Overlay to OBS"**, downloadable **OBS Scene Pack (`.json`)**, **OBS Custom Browser Dock (`/?dock=chat`)**, live scene/source/filter toggles, Replay Buffer saves, and free-tier **AI Screen Vision ("Look at Screen")**.
 - **Complete Stream Bot (Zero Extra AI Quota):** Includes AutoMod (links + `!permit`, caps, spam), **1-Click Anti-Raid Shield Mode**, Twitch EventSub alerts, Channel Points mapper, **Predictions** (`!bet`), **Giveaways** (`!raffle`), **Slots / Roulette / Heist / Duels / Scramble / Boss Raids / Polls / Trivia**, **Live Counters** (`!deaths`, `!wins`), **Stream Quotes**, **Song Requests**, **Watch-Time Loyalty Ranks**, **Raid Shoutouts (`!so`)**, **Discord Webhooks**, and **Twitch ↔ YouTube Multistream Relay**.
@@ -31,7 +31,7 @@
 ## Quick Start (2 Minutes)
 
 ### Option A — Windows Single-Click Installer (Recommended for Everyone)
-1. Download **`Bruiser-AI-Setup-v0.6.0.exe`** from the latest [GitHub Release](https://github.com/itzbruiser/bruiser/releases).
+1. Download **`Bruiser-AI-Setup-v0.6.1.exe`** from the latest [GitHub Release](https://github.com/itzbruiser/bruiser/releases).
 2. Double-click the installer — no Node.js or PowerShell knowledge needed.
 3. On the final screen, open **Bruiser AI Setup Helper** to paste your free [Google AI Studio API Key](https://aistudio.google.com/apikey) (or skip it to run 100% offline with [Ollama](https://ollama.com)).
 4. Double-click the **Bruiser AI** icon on your Desktop. Follow the built-in **5-Step Beginner Setup Guide** to name your bot, link Twitch/YouTube, and add the overlay to OBS in one click.

@@ -1,4 +1,4 @@
-# Bruiser AI — Complete User & Streamer Guide (v0.6.0)
+# Bruiser AI — Complete User & Streamer Guide (v0.6.1)
 
 Welcome to **Bruiser AI** — your all-in-one virtual streaming co-host, community game engine, AutoMod guardian, and OBS / Streamlabs overlay studio.
 
@@ -26,7 +26,7 @@ Welcome to **Bruiser AI** — your all-in-one virtual streaming co-host, communi
 ## 1. Installation (Windows, macOS & Linux)
 
 ### Windows (Single-Click `.exe` Installer — Recommended)
-1. Open the [Releases page](https://github.com/itzbruiser/bruiser/releases) and download **`Bruiser-AI-Setup-v0.6.0.exe`**.
+1. Open the [Releases page](https://github.com/itzbruiser/bruiser/releases) and download **`Bruiser-AI-Setup-v0.6.1.exe`**.
 2. Double-click the `.exe` file and click **Next → Install**.
    - Installs to `%LOCALAPPDATA%\Bruiser AI` (no Administrator password required).
    - Bundles its own portable **Node.js 22** runtime inside `runtime/` — you do **not** need to install Node.js or open PowerShell.
@@ -143,14 +143,14 @@ Open **Personality & Voice** — organized into 3 clean sub-tabs:
 Open **OBS & Overlays** (3 clean sub-tabs):
 
 ### 1. 16:9 Stage Editor & URLs
-- **Drag-and-Drop Canvas:** Reposition and scale all 7 overlay widgets (`Avatar`, `Subtitles`, `Alerts`, `Poll / Bets`, `Counters`, `Goals`, `Now Playing`), toggle visibility, pick accent colors, and save unlimited named layouts (`Gaming`, `Just Chatting`, `BRB`, or custom).
-- **1-Click OBS Scene Pack:** Click **OBS Scene Pack** to download `Bruiser-AI-OBS-Scene-Collection.json` and import it via **OBS → Scene Collection → Import**.
-- **Individual or Combined URLs:** Add `http://localhost:3000/?overlay=all` as a single `1920×1080` Browser Source, or add individual widget URLs (`?overlay=avatar`, `?overlay=counters`, `?overlay=goals`, `?overlay=nowplaying`, etc.).
+- **Drag-and-Drop Canvas (`1080p` / `1440p` 1:1 Match):** Reposition and scale all 7 overlay widgets (`Avatar`, `Subtitles`, `Alerts`, `Poll / Bets`, `Counters`, `Goals`, `Now Playing`), switch between **`1080p` (`1920×1080`)** and **`1440p` (`2560×1440`)** targets with exact pixel coordinate/width readouts, toggle visibility, pick accent colors, and save unlimited named layouts (`Gaming`, `Just Chatting`, `BRB`, or custom).
+- **1-Click OBS Scene Pack:** Pick `1080p` or `1440p` and click **OBS Scene Pack** to download `Bruiser-AI-OBS-Scene-Collection.json` and import it via **OBS → Scene Collection → Import**.
+- **Individual or Combined URLs:** Add `http://localhost:3000/?overlay=all` as a single `1920×1080` or `2560×1440` Browser Source, or add individual widget URLs (`?overlay=avatar`, `?overlay=counters`, `?overlay=goals`, `?overlay=nowplaying`, etc.).
 - **OBS Custom Browser Dock:** In OBS, open **Docks → Custom Browser Docks**, name it `Bruiser AI`, and paste `http://localhost:3000/?dock=chat`.
 
 ### 2. OBS / Streamlabs Bridge
 - In OBS Studio, enable **Tools → WebSocket Server Settings** (default port `4455`), then connect in Bruiser AI (Streamlabs Remote Control defaults to port `59650`).
-- **1-Click Add Overlay to Current Scene:** Automatically inserts the `1920×1080` Bruiser AI Browser Source into your active OBS scene.
+- **1-Click Add Overlay to Current Scene:** Automatically inserts a `1920×1080` or `2560×1440` Bruiser AI Browser Source (matching your selected Stage Editor target) into your active OBS scene.
 - **Live Controls:** Switch scenes, toggle recording, save the OBS Replay Buffer, toggle individual scene source visibility (including **5s Pop** for meme overlays), toggle source/camera filters, and create **Auto-Scene Rules** (e.g., switch layout & mute AI automatically when changing to `BRB`).
 
 ### 3. Goals, Automations & Hotkeys
@@ -174,14 +174,15 @@ Open **OBS & Overlays** (3 clean sub-tabs):
 | Command | Who Can Use | What It Does |
 | :--- | :--- | :--- |
 | `!trivia` / `!answer <guess>` | Mod (start) / Everyone | Start a trivia round and answer for points |
-| `!scramble` | Everyone | Start or solve a Word Scramble puzzle |
-| `!boss [name] [hp]` / `!attack` | Mod (start) / Everyone | Co-op chat Boss Raid |
+| `!scramble` / `!endscramble` | Everyone / Mod (end) | Start, solve, or end a Word Scramble puzzle |
+| `!boss [name] [hp]` / `!attack` / `!endboss` | Mod (start/end) / Everyone | Co-op chat Boss Raid |
 | `!poll <q> \| <opt1> \| <opt2>` / `!vote <n>` | Mod (start) / Everyone | Live chat poll synced to OBS |
 | `!predict <q> \| <opt1> \| <opt2>` / `!bet <1\|2> <amt>` | Mod (start) / Everyone | Parimutuel point betting synced to OBS |
 | `!raffle <title>` / `!enter` | Mod (start) / Everyone | Open a giveaway with optional sub-luck multiplier |
 | `!slots <amount>` | Everyone | 3-reel slot machine (up to 5× jackpot) |
 | `!roulette <amount>` | Everyone | 50/50 double-or-nothing gamble |
-| `!heist <amount>` | Everyone | 35-second co-op bank heist with chat crew |
+| `!heist <amount>` / `!endheist` | Everyone / Mod (cancel) | 20-second co-op bank heist (cancelling refunds wagers) |
+| `!done` / `!endchallenge` | Mod / Broadcaster | Complete an active challenge or cancel/refund a redeemed reward challenge |
 | `!duel @user <amount>` / `!accept` | Everyone | Head-to-head viewer point duel |
 | `!8ball <question>` | Everyone | Magic 8-ball oracle |
 
@@ -244,6 +245,6 @@ Click **System** at the bottom of the left sidebar:
 ## 12. Troubleshooting & FAQ
 
 - **Bot says no AI key is configured:** Open **Bruiser AI Setup Helper** (`BruiserSetup.exe` or `Configure-Bruiser-AI.bat`), paste your free `GEMINI_API_KEY`, save, and restart Bruiser AI — or switch to local **Ollama** in **Personality & Voice**.
-- **OBS overlay shows blank or doesn't play sound:** Make sure Bruiser AI is running (`http://localhost:3000`), verify the Browser Source is `1920×1080`, and check **Audio Output Target** in **Personality & Voice → Voice, TTS & Mic** (set to `OBS Overlay Only` or `Both`).
+- **OBS overlay shows blank or doesn't play sound:** Make sure Bruiser AI is running (`http://localhost:3000`), verify the Browser Source matches your canvas resolution (`1920×1080` or `2560×1440`), and check **Audio Output Target** in **Personality & Voice → Voice, TTS & Mic** (set to `OBS Overlay Only` or `Both`).
 - **Twitch `!title`, `!game`, `!clip`, or `!shield` says missing permissions:** Unlink and re-link Twitch once in the left sidebar so Twitch grants the v0.6.0 scopes (`clips:edit`, `channel:manage:broadcast`, `moderator:manage:shield_mode`, `moderator:manage:shoutouts`).
 - **Stream ended reminder:** When your connected Twitch or YouTube stream goes offline, Bruiser AI pops a Windows taskbar notification and a dashboard banner with **View Recap**, **Pause AI**, and **Stop Server** buttons.

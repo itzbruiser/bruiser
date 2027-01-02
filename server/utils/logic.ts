@@ -1248,3 +1248,73 @@ export function sanitizeImportedBundle(
 
   return { settings, commands, rewards, timers };
 }
+
+export type OverlayResolutionId = '1080p' | '1440p';
+
+export const BASE_OVERLAY_WIDTH = 1920;
+export const BASE_OVERLAY_HEIGHT = 1080;
+
+export const OVERLAY_RESOLUTIONS: Record<
+  OverlayResolutionId,
+  { id: OverlayResolutionId; label: string; width: number; height: number }
+> = {
+  '1080p': { id: '1080p', label: '1080p', width: 1920, height: 1080 },
+  '1440p': { id: '1440p', label: '1440p', width: 2560, height: 1440 },
+};
+
+export interface StageTransform {
+  scale: number;
+  offsetX: number;
+  offsetY: number;
+  renderedWidth: number;
+  renderedHeight: number;
+}
+
+/** Uniformly scales the canonical 1920x1080 overlay stage to fit any 1080p, 1440p, or editor preview viewport. */
+export function computeStageTransform(params: {
+  viewportWidth: number;
+  viewportHeight: number;
+  baseWidth?: number;
+  baseHeight?: number;
+}): StageTransform {
+  const baseWidth = Math.max(1, params.baseWidth ?? BASE_OVERLAY_WIDTH);
+  const baseHeight = Math.max(1, params.baseHeight ?? BASE_OVERLAY_HEIGHT);
+  const vw = Math.max(1, params.viewportWidth);
+  const vh = Math.max(1, params.viewportHeight);
+  const scale = Math.min(vw / baseWidth, vh / baseHeight);
+  const renderedWidth = baseWidth * scale;
+  const renderedHeight = baseHeight * scale;
+  return {
+    scale,
+    offsetX: Math.max(0, (vw - renderedWidth) / 2),
+    offsetY: Math.max(0, (vh - renderedHeight) / 2),
+    renderedWidth,
+    renderedHeight,
+  };
+}
+
+/** Convert percentage layout coordinates into exact pixels for the selected target stream resolution. */
+export function percentToPixelCoords(
+  pos: { x: number; y: number; widthPct: number },
+  resolution: OverlayResolutionId,
+): { x: number; y: number; width: number } {
+  const target = OVERLAY_RESOLUTIONS[resolution] ?? OVERLAY_RESOLUTIONS['1080p'];
+  return {
+    x: Math.round((pos.x / 100) * target.width),
+    y: Math.round((pos.y / 100) * target.height),
+    width: Math.round((pos.widthPct / 100) * target.width),
+  };
+}
+
+export function sanitizeOverlayDimensions(
+  width?: unknown,
+  height?: unknown,
+): { width: number; height: number } {
+  const w = Number(width);
+  const h = Number(height);
+  if (w === 2560 && h === 1440) {
+    return { width: 2560, height: 1440 };
+  }
+  return { width: 1920, height: 1080 };
+}
+

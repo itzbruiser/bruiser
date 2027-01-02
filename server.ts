@@ -1239,6 +1239,7 @@ app.get('/api/bootstrap', (_req, res) => {
     activePrediction: orchestrator.getActivePrediction(),
     activeGiveaway: orchestrator.getActiveGiveaway(),
     activeHeist: orchestrator.getActiveHeist(),
+    activeChallenge: orchestrator.getActiveChallenge(),
     quotes: db.listQuotes(100),
     counters: db.listCounters(),
     goals: db.listStreamGoals(),
@@ -1492,18 +1493,40 @@ app.post('/api/games/trivia/end', async (req, res) => {
 app.post('/api/games/event', async (_req, res) => {
   const settings = db.getSettings();
   try {
-    await orchestrator.triggerRandomEvent(
+    const challenge = await orchestrator.triggerRandomEvent(
       settings.twitchChannel || 'studio-live',
       twitchIrc.isConnected() || youtubeLive.isConnected()
         ? broadcastToConnectedPlatforms
         : undefined,
     );
-    res.json({ ok: true });
+    res.json({ ok: true, challenge });
   } catch (err) {
     res.status(500).json({
       error: err instanceof Error ? err.message : 'Failed to trigger event',
     });
   }
+});
+
+app.post('/api/games/challenge/complete', async (_req, res) => {
+  const settings = db.getSettings();
+  const completed = await orchestrator.completeChallenge(
+    settings.twitchChannel || 'studio-live',
+    twitchIrc.isConnected() || youtubeLive.isConnected()
+      ? broadcastToConnectedPlatforms
+      : undefined,
+  );
+  res.json({ ok: true, challenge: completed });
+});
+
+app.post('/api/games/challenge/cancel', async (_req, res) => {
+  const settings = db.getSettings();
+  const result = await orchestrator.cancelOrRefundChallenge(
+    settings.twitchChannel || 'studio-live',
+    twitchIrc.isConnected() || youtubeLive.isConnected()
+      ? broadcastToConnectedPlatforms
+      : undefined,
+  );
+  res.json({ ok: true, result });
 });
 
 app.post('/api/overlay/test', (req, res) => {
@@ -1800,17 +1823,21 @@ app.post('/api/obs/filter-toggle', async (req, res) => {
 });
 
 app.post('/api/obs/add-overlay-source', async (req, res) => {
-  const { overlayUrl, sourceName, sceneName } = (req.body || {}) as {
+  const { overlayUrl, sourceName, sceneName, width, height } = (req.body || {}) as {
     overlayUrl?: string;
     sourceName?: string;
     sceneName?: string;
+    width?: number;
+    height?: number;
   };
   const settings = db.getSettings();
   const baseUrl = `${req.protocol}://${req.get('host') || 'localhost:3000'}`;
   const finalUrl = (overlayUrl || `${baseUrl}/?overlay=all`).trim();
   const finalName = (sourceName || `${settings.botName} Overlay`).trim();
+  const safeW = Number(width) === 2560 && Number(height) === 1440 ? 2560 : 1920;
+  const safeH = safeW === 2560 ? 1440 : 1080;
   try {
-    const result = await obsBridge.addBruiserBrowserSource(finalUrl, finalName, sceneName);
+    const result = await obsBridge.addBruiserBrowserSource(finalUrl, finalName, sceneName, safeW, safeH);
     res.json({ ok: true, ...result });
   } catch (err) {
     res.status(400).json({
@@ -1822,7 +1849,13 @@ app.post('/api/obs/add-overlay-source', async (req, res) => {
 app.get('/api/obs/scene-collection', (req, res) => {
   const settings = db.getSettings();
   const baseUrl = `${req.protocol}://${req.get('host') || 'localhost:3000'}`;
-  const collection = buildObsSceneCollectionJson(baseUrl, settings.botName);
+  const is1440 = String(req.query['res'] || '').toLowerCase() === '1440p';
+  const collection = buildObsSceneCollectionJson(
+    baseUrl,
+    settings.botName,
+    is1440 ? 2560 : 1920,
+    is1440 ? 1440 : 1080,
+  );
   res.setHeader('Content-Disposition', 'attachment; filename="bruiser-ai-obs-scene-collection.json"');
   res.json(collection);
 });
@@ -1870,19 +1903,25 @@ app.get('/api/counters', (_req, res) => {
 });
 
 app.post('/api/counters', (req, res) => {
-  const { name, label, value } = (req.body || {}) as {
+  const { name, label, value, delta } = (req.body || {}) as {
     name?: string;
     label?: string;
     value?: number;
+    delta?: number;
   };
   if (!name?.trim()) {
     res.status(400).json({ error: 'Counter name is required.' });
     return;
   }
-  const counter = db.upsertCounter(name, label, value);
-  const counters = db.listCounters();
-  orchestrator.emit({ type: 'counters:updated', counters });
-  res.json({ counter, counters });
+  const counter =
+    typeof delta === 'number'
+      ? orchestrator.incrementCounter(name.trim(), delta)
+      : (() => {
+          const c = db.upsertCounter(name, label, value);
+          orchestrator.emit({ type: 'counters:updated', counters: db.listCounters() });
+          return c;
+        })();
+  res.json({ counter, counters: db.listCounters() });
 });
 
 app.patch('/api/counters/:name', (req, res) => {
@@ -1935,11 +1974,15 @@ app.post('/api/predictions/lock', (_req, res) => {
 });
 
 app.post('/api/predictions/resolve', async (req, res) => {
-  const { winnerOptionId } = (req.body || {}) as { winnerOptionId?: number };
+  const { winnerOptionId, winner } = (req.body || {}) as {
+    winnerOptionId?: number;
+    winner?: number;
+  };
+  const resolvedId = Number(winnerOptionId ?? winner);
   const settings = db.getSettings();
   try {
     const prediction = await orchestrator.resolvePrediction(
-      Number(winnerOptionId),
+      resolvedId,
       settings.twitchChannel || 'studio-live',
       twitchIrc.isConnected() || youtubeLive.isConnected() ? broadcastToConnectedPlatforms : undefined,
     );
@@ -2129,60 +2172,80 @@ app.post('/api/automations/:id/test', async (req, res) => {
 });
 
 app.post('/api/shoutout', async (req, res) => {
-  const { username } = (req.body || {}) as { username?: string };
-  if (!username?.trim()) {
+  const { username, targetUser } = (req.body || {}) as { username?: string; targetUser?: string };
+  const resolved = (username || targetUser || '').trim().replace(/^@/, '');
+  if (!resolved) {
     res.status(400).json({ error: 'Target username is required.' });
     return;
   }
   const settings = db.getSettings();
   const card = await orchestrator.triggerShoutout(
-    username.trim(),
+    resolved,
     settings.twitchChannel || 'studio-live',
     twitchIrc.isConnected() || youtubeLive.isConnected() ? broadcastToConnectedPlatforms : undefined,
   );
-  res.json({ ok: true, shoutout: card });
+  res.json({
+    ok: true,
+    shoutout: card,
+    message: `Shoutout sent for @${card.displayName || resolved}${card.gameName ? ` (${card.gameName})` : ''}!`,
+  });
 });
 
 app.post('/api/moderation/shield', async (req, res) => {
-  const { active } = (req.body || {}) as { active?: boolean };
+  const { active, enabled } = (req.body || {}) as { active?: boolean; enabled?: boolean };
   const settings = db.getSettings();
-  const nextActive = typeof active === 'boolean' ? active : !settings.shieldModeActive;
+  const desired = typeof active === 'boolean' ? active : enabled;
+  const nextActive = typeof desired === 'boolean' ? desired : !settings.shieldModeActive;
   const result = await orchestrator.setShieldMode(
     nextActive,
     settings.twitchChannel || 'studio-live',
     twitchIrc.isConnected() || youtubeLive.isConnected() ? broadcastToConnectedPlatforms : undefined,
   );
-  res.json({ ok: true, active: nextActive, ...result });
+  res.json({ ok: true, active: nextActive, settings: db.getSettings(), ...result });
 });
 
 app.post('/api/twitch/channel-info', async (req, res) => {
-  const { title, gameName } = (req.body || {}) as { title?: string; gameName?: string };
+  const { title, gameName, game } = (req.body || {}) as {
+    title?: string;
+    gameName?: string;
+    game?: string;
+  };
+  const resolvedGame = typeof gameName === 'string' ? gameName : game;
   const patch: Partial<BruiserSettings> = {};
   if (typeof title === 'string') patch.streamTopic = title;
-  if (typeof gameName === 'string') patch.streamGame = gameName;
+  if (typeof resolvedGame === 'string') patch.streamGame = resolvedGame;
   const updated = db.updateSettings(patch);
   orchestrator.emit({ type: 'settings:updated', settings: updated });
   try {
-    const synced = await updateTwitchChannelInfo({ title, gameName });
-    res.json({ ok: true, settings: updated, syncedToTwitch: true, synced });
+    const synced = await updateTwitchChannelInfo({ title, gameName: resolvedGame });
+    res.json({
+      ok: true,
+      settings: updated,
+      syncedToTwitch: true,
+      synced,
+      message: 'Stream title & game synced to Twitch!',
+    });
   } catch (err) {
+    const note = err instanceof Error ? err.message : 'Saved locally.';
     res.json({
       ok: true,
       settings: updated,
       syncedToTwitch: false,
-      note: err instanceof Error ? err.message : 'Saved locally.',
+      note,
+      message: `Saved locally (${note})`,
     });
   }
 });
 
 app.get('/api/discord/webhook', (_req, res) => {
   const settings = db.getSettings();
-  res.json({
+  const status = {
     configured: Boolean(db.getLocalSecret('discord_webhook_url')),
     notifyGoLive: settings.discordNotifyGoLive,
     notifyClips: settings.discordNotifyClips,
     notifyRecap: settings.discordNotifyRecap,
-  });
+  };
+  res.json({ ...status, status });
 });
 
 app.post('/api/discord/webhook', (req, res) => {
@@ -2207,23 +2270,25 @@ app.post('/api/discord/webhook', (req, res) => {
   if (typeof notifyRecap === 'boolean') patch.discordNotifyRecap = notifyRecap;
   const updated = db.updateSettings(patch);
   orchestrator.emit({ type: 'settings:updated', settings: updated });
-  res.json({
+  const status = {
     configured: Boolean(db.getLocalSecret('discord_webhook_url')),
     notifyGoLive: updated.discordNotifyGoLive,
     notifyClips: updated.discordNotifyClips,
     notifyRecap: updated.discordNotifyRecap,
-  });
+  };
+  res.json({ ...status, status });
 });
 
 app.delete('/api/discord/webhook', (_req, res) => {
   db.setLocalSecret('discord_webhook_url', '');
   const settings = db.getSettings();
-  res.json({
+  const status = {
     configured: false,
     notifyGoLive: settings.discordNotifyGoLive,
     notifyClips: settings.discordNotifyClips,
     notifyRecap: settings.discordNotifyRecap,
-  });
+  };
+  res.json({ ...status, status });
 });
 
 app.post('/api/discord/test', async (_req, res) => {
@@ -2244,7 +2309,7 @@ app.post('/api/discord/test', async (_req, res) => {
         timestamp: new Date().toISOString(),
       },
     });
-    res.json({ ok: true });
+    res.json({ ok: true, message: 'Discord test ping sent!' });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Discord test failed.' });
   }
@@ -2438,6 +2503,19 @@ app.post('/api/games/scramble', async (_req, res) => {
   res.json(round);
 });
 
+app.post('/api/games/scramble/end', async (req, res) => {
+  const settings = db.getSettings();
+  const reveal = (req.body as { reveal?: boolean })?.reveal !== false;
+  const ended = await orchestrator.endScrambleRound(
+    settings.twitchChannel || 'studio-live',
+    twitchIrc.isConnected() || youtubeLive.isConnected()
+      ? broadcastToConnectedPlatforms
+      : undefined,
+    reveal,
+  );
+  res.json({ ok: true, scramble: ended });
+});
+
 app.post('/api/games/boss', async (req, res) => {
   const { bossName, maxHp } = (req.body || {}) as { bossName?: string; maxHp?: number };
   const settings = db.getSettings();
@@ -2450,6 +2528,28 @@ app.post('/api/games/boss', async (req, res) => {
     maxHp,
   );
   res.json(raid);
+});
+
+app.post('/api/games/boss/end', async (_req, res) => {
+  const settings = db.getSettings();
+  const ended = await orchestrator.endBossRaid(
+    settings.twitchChannel || 'studio-live',
+    twitchIrc.isConnected() || youtubeLive.isConnected()
+      ? broadcastToConnectedPlatforms
+      : undefined,
+  );
+  res.json({ ok: true, boss: ended });
+});
+
+app.post('/api/games/heist/end', async (_req, res) => {
+  const settings = db.getSettings();
+  const result = await orchestrator.cancelHeist(
+    settings.twitchChannel || 'studio-live',
+    twitchIrc.isConnected() || youtubeLive.isConnected()
+      ? broadcastToConnectedPlatforms
+      : undefined,
+  );
+  res.json({ ok: true, result });
 });
 
 app.get('/api/modqueue', (_req, res) => {
@@ -2950,6 +3050,7 @@ async function startServer(): Promise<void> {
       activePrediction: orchestrator.getActivePrediction(),
       activeGiveaway: orchestrator.getActiveGiveaway(),
       activeHeist: orchestrator.getActiveHeist(),
+      activeChallenge: orchestrator.getActiveChallenge(),
       counters: db.listCounters(),
       goals: db.listStreamGoals(),
       songs: db.listSongQueue(30),
